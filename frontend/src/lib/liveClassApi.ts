@@ -7,8 +7,9 @@ export type LiveClass = {
   unitId?: string; unitName?: string;
   teacherId?: string; teacherName?: string;
   startAt: string; endAt?: string; durationMinutes?: number;
-  provider: "jitsi" | "bigbluebutton";
+  provider: "jitsi" | "bigbluebutton" | "google_meet";
   meetingId: string; password?: string;
+  joinUrl?: string; googleEventId?: string;
   recordingEnabled?: boolean; waitingRoom?: boolean; autoMute?: boolean; attendanceEnabled?: boolean;
   audience?: string; classId?: string;
   status: "scheduled" | "live" | "ended" | "cancelled";

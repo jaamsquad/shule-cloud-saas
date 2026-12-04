@@ -13,6 +13,9 @@ import { queueSms } from '../services/smsGateway.service';
 const router = express.Router();
 const getRequestDb = (req: Request): Db => (req as any).tenantDb || getMetaDb();
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
+const canConnectGoogleCalendar = (caller: ReturnType<typeof callerOf>) => !!caller && (
+    caller.kind === 'staff' || isSchoolAdmin(caller) || (caller.kind === 'user' && /teacher|tutor|lecturer/i.test(caller.role))
+);
 
 // ── New event taxonomy (section 5) — what every event is filtered/colour-coded by ──────────────
 export const CATEGORIES = [
@@ -402,7 +405,7 @@ router.get('/calendar/google/status', async (req: Request, res: Response) => {
 router.get('/calendar/google/auth-url', async (req: Request, res: Response) => {
     try {
         const caller = callerOf(req);
-        if (!caller || !isSchoolAdmin(caller)) return res.status(403).json({ message: 'Only a school admin can connect Google Calendar' });
+        if (!caller || !canConnectGoogleCalendar(caller)) return res.status(403).json({ message: 'Only a school admin or teacher can connect Google Calendar' });
         const env = await googleCalendarEnv();
         if (!env.configured) return res.status(503).json({ message: 'Google Calendar is not set up on this platform yet. Ask ShuleCloud support to add the Google OAuth credentials (Owner Portal → Settings → Google Calendar).' });
         const returnUrl = String(req.query.returnUrl || '');
@@ -442,7 +445,7 @@ router.get('/calendar/google/callback', async (req: Request, res: Response) => {
 router.post('/calendar/google/disconnect', async (req: Request, res: Response) => {
     try {
         const caller = callerOf(req);
-        if (!caller || !isSchoolAdmin(caller)) return res.status(403).json({ message: 'Only a school admin can disconnect Google Calendar' });
+        if (!caller || !canConnectGoogleCalendar(caller)) return res.status(403).json({ message: 'Only a school admin or teacher can disconnect Google Calendar' });
         const db = getRequestDb(req);
         await disconnectGoogle(db, caller.id);
         res.json({ ok: true });

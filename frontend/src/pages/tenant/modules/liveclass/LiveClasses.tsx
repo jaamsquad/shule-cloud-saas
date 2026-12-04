@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Video, Plus, Play, Pencil, Copy, Trash2, Users, Film, X, Calendar, Clock,
-  Radio, CheckCircle2, Loader2, Settings as SettingsIcon, Download,
+  Radio, CheckCircle2, Loader2, Settings as SettingsIcon, Download, Share2, Mail, MessageSquare, Link2,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
@@ -14,7 +14,7 @@ const fmtDate = (d?: string) => d ? new Date(d).toLocaleString("en-GB", { day: "
 
 const ProviderBadge = ({ p }: { p: string }) => (
   <span className="text-[10px] font-black px-2 py-0.5 rounded-full" style={p === "bigbluebutton" ? { background: "#fee2e2", color: "#b91c1c" } : { background: "#e0e7ff", color: "#4338ca" }}>
-    {p === "bigbluebutton" ? "BigBlueButton" : "Jitsi"}
+    {p === "bigbluebutton" ? "BigBlueButton" : p === "google_meet" ? "Google Meet" : "Jitsi"}
   </span>
 );
 const StatusBadge = ({ s }: { s: string }) => {
@@ -55,7 +55,7 @@ export default function LiveClasses() {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2"><Video className="w-6 h-6" style={{ color: PURPLE }} /> Live Classes</h1>
-          <p className="text-sm text-slate-400">Schedule and run live sessions via Jitsi or BigBlueButton.</p>
+          <p className="text-sm text-slate-400">Schedule live sessions with Jitsi, Google Meet, or BigBlueButton.</p>
         </div>
         <div className="flex gap-2">
           <button onClick={() => navigate("/live-classes/settings")} className="h-10 px-4 rounded-xl border border-slate-200 text-slate-600 font-bold text-sm flex items-center gap-2"><SettingsIcon className="w-4 h-4" /> Settings</button>
@@ -108,6 +108,7 @@ export default function LiveClasses() {
                 </p>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
+                {c.joinUrl && <ShareJoinLink lc={c} />}
                 {c.status !== "ended" && c.status !== "cancelled" && (
                   <button onClick={() => start.mutate(c._id)} disabled={start.isPending} className="h-9 px-4 rounded-lg text-white font-bold text-xs flex items-center gap-1.5" style={{ background: "#16a34a" }}><Play className="w-3.5 h-3.5" /> {c.status === "live" ? "Rejoin" : "Start"}</button>
                 )}
@@ -134,6 +135,10 @@ export default function LiveClasses() {
 function ScheduleModal({ value, onClose, onSaved }: { value: LiveClass | null; onClose: () => void; onSaved: () => void }) {
   const { data: subjects = [] } = useQuery({ queryKey: ["subjects_min"], queryFn: async () => { const r = await api.get("/subjects").catch(() => ({ data: [] })); return Array.isArray(r.data) ? r.data : []; } });
   const { data: settings } = useQuery({ queryKey: ["live_settings"], queryFn: liveClass.getSettings });
+  const { data: googleStatus, isLoading: googleStatusLoading } = useQuery({
+    queryKey: ["google-calendar-status"],
+    queryFn: async () => (await api.get("/calendar/google/status")).data as { connected: boolean; email?: string },
+  });
   const [f, setF] = useState<any>(value || {
     title: "", description: "", subjectId: "", startAt: "", durationMinutes: 60,
     recordingEnabled: false, waitingRoom: true, autoMute: true, provider: settings?.provider || "jitsi",
@@ -167,25 +172,71 @@ function ScheduleModal({ value, onClose, onSaved }: { value: LiveClass | null; o
           <Field label="Duration (min)"><input type="number" value={f.durationMinutes} onChange={e => set("durationMinutes", Number(e.target.value))} className="inp" /></Field>
         </div>
         <Field label="Description"><textarea value={f.description} onChange={e => set("description", e.target.value)} rows={2} className="inp" /></Field>
-        {settings?.allowTeacherOverride && settings?.bbbAllowedForSchools && (
-          <Field label="Meeting provider">
-            <select value={f.provider} onChange={e => set("provider", e.target.value)} className="inp">
-              <option value="jitsi">Jitsi Meet</option>
-              <option value="bigbluebutton">BigBlueButton</option>
-            </select>
-          </Field>
+        <Field label="Meeting provider">
+          <select value={f.provider || "jitsi"} onChange={e => set("provider", e.target.value)} className="inp">
+            <option value="jitsi">Jitsi Meet</option>
+            <option value="google_meet">Google Meet</option>
+            {settings?.allowTeacherOverride && settings?.bbbAllowedForSchools && <option value="bigbluebutton">BigBlueButton</option>}
+            {value?.provider === "bigbluebutton" && !settings?.bbbAllowedForSchools && <option value="bigbluebutton">BigBlueButton (current)</option>}
+          </select>
+        </Field>
+        {f.provider === "google_meet" && (
+          <div className={`rounded-xl border p-3 ${googleStatus?.connected ? "border-emerald-100 bg-emerald-50" : "border-blue-100 bg-blue-50"}`}>
+            {googleStatus?.connected ? (
+              <p className="text-xs font-semibold text-emerald-700">Google Calendar connected{googleStatus.email ? ` as ${googleStatus.email}` : ""}. A unique Google Meet link will be created with this class.</p>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-blue-800">{googleStatusLoading ? "Checking Google Calendar…" : "Connect Google Calendar to create the Meet link."}</p>
+                <button type="button" onClick={connectGoogleCalendar} className="shrink-0 text-xs font-black text-blue-700 underline">Connect</button>
+              </div>
+            )}
+          </div>
         )}
         <div className="flex flex-wrap gap-4 pt-1">
           <Toggle label="Record" v={f.recordingEnabled} on={() => set("recordingEnabled", !f.recordingEnabled)} />
           <Toggle label="Waiting room" v={f.waitingRoom} on={() => set("waitingRoom", !f.waitingRoom)} />
           <Toggle label="Mute on join" v={f.autoMute} on={() => set("autoMute", !f.autoMute)} />
         </div>
-        <button onClick={() => f.title && f.startAt ? save.mutate() : toast.error("Title and start time are required")} disabled={save.isPending}
+        <button onClick={() => f.title && f.startAt ? save.mutate() : toast.error("Title and start time are required")} disabled={save.isPending || (f.provider === "google_meet" && !googleStatus?.connected)}
           className="w-full h-11 rounded-xl text-white font-bold text-sm mt-2" style={{ background: PURPLE }}>
           {save.isPending ? "Saving…" : value ? "Save changes" : "Schedule class"}
         </button>
       </div>
     </Modal>
+  );
+}
+
+async function connectGoogleCalendar() {
+  try {
+    const r = await api.get("/calendar/google/auth-url", { params: { returnUrl: window.location.href } });
+    window.location.assign(r.data.url);
+  } catch (e: any) {
+    toast.error(e?.response?.data?.message || "Could not connect Google Calendar");
+  }
+}
+
+function ShareJoinLink({ lc }: { lc: LiveClass }) {
+  const [open, setOpen] = useState(false);
+  const message = `Join ${lc.title}: ${lc.joinUrl}`;
+  const smsHref = `sms:?body=${encodeURIComponent(message)}`;
+  const emailHref = `mailto:?subject=${encodeURIComponent(`Join live class: ${lc.title}`)}&body=${encodeURIComponent(message)}`;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(lc.joinUrl || ""); toast.success("Join link copied"); }
+    catch { toast.error("Could not copy the join link"); }
+    setOpen(false);
+  };
+
+  return (
+    <div className="relative">
+      <button onClick={() => setOpen(v => !v)} className="h-9 px-3 rounded-lg border border-slate-200 text-slate-600 text-xs font-bold flex items-center gap-1.5"><Share2 className="w-3.5 h-3.5" /> Share</button>
+      {open && (
+        <div className="absolute right-0 top-10 z-20 w-40 rounded-xl border border-slate-100 bg-white p-1.5 shadow-xl">
+          <a href={smsHref} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"><MessageSquare className="w-3.5 h-3.5" /> SMS</a>
+          <a href={emailHref} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"><Mail className="w-3.5 h-3.5" /> Email</a>
+          <button onClick={copy} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"><Link2 className="w-3.5 h-3.5" /> Copy link</button>
+        </div>
+      )}
+    </div>
   );
 }
 

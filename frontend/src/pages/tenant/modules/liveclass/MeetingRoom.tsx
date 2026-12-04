@@ -11,7 +11,8 @@ declare global {
 /**
  * In-app meeting room. Resolves the join info from the backend (provider-agnostic):
  *  - Jitsi → mounts the Jitsi external-API iframe in-app.
- *  - BigBlueButton → redirects the iframe to the signed BBB join URL.
+ *  - BigBlueButton → loads the signed BBB join URL.
+ *  - Google Meet → opens the Google-hosted meeting directly (Meet blocks iframe embedding).
  * On leave, reports back to record attendance.
  */
 export default function MeetingRoom() {
@@ -40,7 +41,11 @@ export default function MeetingRoom() {
         if (info.embed === "jitsi") {
           mountJitsi(info);
         } else if (info.joinUrl) {
-          // BigBlueButton (or any redirect provider) — load it in the iframe.
+          if (info.provider === "google_meet") {
+            window.location.replace(info.joinUrl);
+            return;
+          }
+          // BigBlueButton (or another redirect provider) — load it in the iframe.
           if (containerRef.current) {
             containerRef.current.innerHTML = `<iframe allow="camera; microphone; fullscreen; display-capture; autoplay" style="width:100%;height:100%;border:0" src="${info.joinUrl}"></iframe>`;
           }

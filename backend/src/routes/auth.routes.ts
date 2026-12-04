@@ -1054,6 +1054,18 @@ router.post('/student-portal/live-classes/:id/join', async (req, res) => {
         if (Date.now() < opensAt.getTime()) return res.status(425).json({ message: 'This class opens 15 minutes before it starts.' });
         if (lc.status === 'ended' || lc.status === 'cancelled') return res.status(409).json({ message: 'This class has ended.' });
 
+        if (lc.provider === 'google_meet') {
+            if (!lc.joinUrl) return res.status(409).json({ message: 'This class has no Google Meet link. Ask your teacher to update the class.' });
+            if (lc.attendanceEnabled && studentId) {
+                await db.collection('meeting_attendance').updateOne(
+                    { classId: String(lc._id), userId: studentId },
+                    { $setOnInsert: { classId: String(lc._id), meetingId: lc.meetingId, userId: studentId, name, admissionNo, joinedAt: new Date(), ip: req.ip || '', device: req.headers['user-agent'] || '' } },
+                    { upsert: true },
+                );
+            }
+            return res.json({ ok: true, provider: 'google_meet', joinUrl: lc.joinUrl });
+        }
+
         const { resolveProvider } = await import('../modules/liveclass/providers/factory');
         // Must use the SAME per-school namespace the teacher used, or the student
         // would land in a different (non-namespaced) room and never meet.

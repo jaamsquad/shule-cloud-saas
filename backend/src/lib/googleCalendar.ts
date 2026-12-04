@@ -7,6 +7,8 @@
  * and is never imported from frontend code. Tokens are never logged.
  */
 
+import { randomUUID } from 'crypto';
+
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const CAL_BASE = 'https://www.googleapis.com/calendar/v3';
@@ -136,6 +138,26 @@ async function calApi(accessToken: string, method: string, path: string, body?: 
 
 export const createGoogleEvent = (accessToken: string, calendarId: string, e: GEventInput) =>
     calApi(accessToken, 'POST', `/calendars/${encodeURIComponent(calendarId)}/events`, toGoogleEvent(e));
+
+/** Create a calendar event with its own Google Meet conference. Google creates
+ *  conference details asynchronously, so callers may need to poll the event. */
+export const createGoogleMeetEvent = (accessToken: string, calendarId: string, e: GEventInput) =>
+    calApi(accessToken, 'POST', `/calendars/${encodeURIComponent(calendarId)}/events?conferenceDataVersion=1`, {
+        ...toGoogleEvent(e),
+        conferenceData: {
+            createRequest: {
+                requestId: randomUUID(),
+                conferenceSolutionKey: { type: 'hangoutsMeet' },
+            },
+        },
+    });
+
+export const getGoogleEvent = (accessToken: string, calendarId: string, googleEventId: string) =>
+    calApi(accessToken, 'GET', `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(googleEventId)}`);
+
+/** Update event fields while preserving the event's existing conference data. */
+export const updateGoogleMeetEvent = (accessToken: string, calendarId: string, googleEventId: string, e: GEventInput) =>
+    calApi(accessToken, 'PATCH', `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(googleEventId)}?conferenceDataVersion=1`, toGoogleEvent(e));
 export const updateGoogleEvent = (accessToken: string, calendarId: string, googleEventId: string, e: GEventInput) =>
     calApi(accessToken, 'PUT', `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(googleEventId)}`, toGoogleEvent(e));
 export const deleteGoogleEvent = (accessToken: string, calendarId: string, googleEventId: string) =>

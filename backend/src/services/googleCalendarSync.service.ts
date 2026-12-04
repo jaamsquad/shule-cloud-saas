@@ -11,7 +11,7 @@
  * CRUD request, so Google being unavailable never blocks ShuleCloud's own calendar from working.
  */
 import { Db, ObjectId } from 'mongodb';
-import { refreshAccessToken, createGoogleEvent, updateGoogleEvent, deleteGoogleEvent, emailFromIdToken, GEventInput } from '../lib/googleCalendar';
+import { refreshAccessToken, createGoogleEvent, createGoogleMeetEvent as insertGoogleMeetEvent, getGoogleEvent, updateGoogleEvent, updateGoogleMeetEvent, deleteGoogleEvent, emailFromIdToken, GEventInput } from '../lib/googleCalendar';
 
 export interface GoogleConnection {
     _id?: ObjectId;
@@ -61,6 +61,60 @@ async function freshAccessToken(db: Db, conn: GoogleConnection): Promise<string>
 }
 
 const TIMEZONE = 'Africa/Nairobi';
+
+const localEventTime = (date: Date) => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(date).reduce((result: Record<string, string>, part) => {
+        if (part.type !== 'literal') result[part.type] = part.value;
+        return result;
+    }, {});
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+};
+
+const eventInputFromDates = (event: { title: string; description?: string; startAt: Date; endAt: Date }): GEventInput => {
+    const start = localEventTime(event.startAt);
+    const end = localEventTime(event.endAt);
+    return {
+        title: event.title, description: event.description,
+        eventDate: start.date, endDate: end.date, startTime: start.time, endTime: end.time, timeZone: TIMEZONE,
+    };
+};
+
+const meetUrlFromEvent = (event: any): string =>
+    String(event?.hangoutLink || event?.conferenceData?.entryPoints?.find((point: any) => point.entryPointType === 'video')?.uri || '');
+
+/** Create a dedicated Google Calendar event and wait for its Meet URL to become ready. */
+export async function createGoogleMeetForUser(db: Db, userId: string, event: { title: string; description?: string; startAt: Date; endAt: Date }): Promise<{ googleEventId: string; joinUrl: string; calendarId: string }> {
+    const conn = await getConnection(db, userId);
+    if (!conn) throw new Error('Connect Google Calendar before scheduling a Google Meet class.');
+    const token = await freshAccessToken(db, conn);
+    const created: any = await insertGoogleMeetEvent(token, conn.calendarId, eventInputFromDates(event));
+    const googleEventId = String(created?.id || '');
+    if (!googleEventId) throw new Error('Google Calendar did not return an event ID for this Meet.');
+
+    let joinUrl = meetUrlFromEvent(created);
+    for (let attempt = 0; !joinUrl && attempt < 10; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 700));
+        const latest: any = await getGoogleEvent(token, conn.calendarId, googleEventId);
+        joinUrl = meetUrlFromEvent(latest);
+        if (latest?.conferenceData?.createRequest?.status?.statusCode === 'failure') break;
+    }
+    if (!joinUrl) {
+        await deleteGoogleEvent(token, conn.calendarId, googleEventId).catch(() => {});
+        throw new Error('Google created the calendar event but did not return a Meet link. Please try again.');
+    }
+    return { googleEventId, joinUrl, calendarId: conn.calendarId };
+}
+
+export async function updateGoogleMeetForUser(db: Db, userId: string, googleEventId: string, event: { title: string; description?: string; startAt: Date; endAt: Date }): Promise<{ joinUrl?: string }> {
+    const conn = await getConnection(db, userId);
+    if (!conn) throw new Error('The Google Calendar connection used for this Meet is no longer available.');
+    const token = await freshAccessToken(db, conn);
+    const updated: any = await updateGoogleMeetEvent(token, conn.calendarId, googleEventId, eventInputFromDates(event));
+    return { joinUrl: meetUrlFromEvent(updated) || undefined };
+}
 
 /** Push a ShuleCloud event to Google — creates it on the first sync, updates it on every one after. */
 export async function syncEventToGoogle(db: Db, userId: string, event: { _id: any; title: string; description?: string; venue?: string; location?: string; eventDate: string; endDate?: string; startTime?: string; endTime?: string; googleEventId?: string }): Promise<{ synced: boolean; googleEventId?: string; error?: string }> {
