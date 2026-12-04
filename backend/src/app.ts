@@ -95,7 +95,17 @@ app.use(cors({
     allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-subdomain', 'x-school-id', 'x-student-id', 'x-device-token'],
 }));
 app.use(morgan('dev'));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+    limit: '10mb',
+    // Meta signs the exact JSON bytes, so retain the callback body before
+    // express.json parses it. Avoid keeping duplicate raw bodies for other APIs.
+    verify: (req, _res, buffer) => {
+        const requestUrl = (req as any).originalUrl || (req as any).url || '';
+        if (requestUrl.split('?')[0] === '/api/v1/whatsapp/callback') {
+            (req as any).rawBody = Buffer.from(buffer);
+        }
+    },
+}));
 
 // Serve uploaded files (blog images, etc.) statically.
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));

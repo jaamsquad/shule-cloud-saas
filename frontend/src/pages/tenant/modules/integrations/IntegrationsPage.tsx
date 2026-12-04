@@ -224,21 +224,23 @@ export const INTEGRATIONS_CONFIG = [
     // ── WhatsApp ─────────────────────────────────────────────────────────────
     {
         key: "whatsapp", name: "WhatsApp Business", category: "WhatsApp", logo: MessageCircle, color: "#25D366",
-        description: "Send fee receipts, results and alerts directly via WhatsApp.",
+        description: "Use each school's own Meta account or send through ShuleCloud's shared admin account.",
         docsUrl: "https://developers.facebook.com/docs/whatsapp",
         testEndpoint: "/integrations/test/whatsapp",
         webhook: "whatsapp/callback",
         guide: [
             "Set up a Meta Business account at business.facebook.com",
             "Create a WhatsApp Business app in the Meta Developer Portal",
-            "Get your Phone Number ID and Permanent Access Token",
-            "Register a webhook and add the verify token",
+            "Choose automatic, school-owned, or ShuleCloud shared sending in the Webhook tab",
+            "For a school-owned Meta account, enter its Phone Number ID and permanent access token",
+            "For the shared account, the owner must connect Platform WhatsApp or configure the admin Meta sender in the backend environment",
+            "Register the callback URL shown in the Webhook tab; the verify token must match WHATSAPP_VERIFY_TOKEN on the backend",
         ],
         fields: [
             { label: "Phone Number ID",       field: "phoneNumberId",  masked: false },
             { label: "Access Token",          field: "accessToken",    masked: true },
             { label: "Business Account ID",   field: "businessId",     masked: false },
-            { label: "Webhook Verify Token",  field: "verifyToken",    masked: true, hint: "Any secret string you choose" },
+            { label: "Webhook Verify Token",  field: "verifyToken",    masked: false, hint: "Visible and copyable" },
         ],
     },
 

@@ -113,19 +113,25 @@ export default function ChannelComposer({ channel }: Props) {
                     <AlertTriangle className="w-4 h-4" />
                     {isEmail
                         ? <>Email (SMTP) is not configured. <Link to="/integrations" className="underline font-black">Open Integrations →</Link></>
-                        : <>WhatsApp is not connected. <Link to="/communications/whatsapp-integration" className="underline font-black">Scan the QR code →</Link></>}
+                        : <>WhatsApp sender is not ready. <Link to="/integrations/whatsapp" className="underline font-black">Choose a school or shared admin account →</Link></>}
                 </div>
             )}
             {disabled && (
                 <div className="mb-5 bg-slate-100 border border-slate-200 rounded-xl px-4 py-3 flex items-center gap-2 text-sm font-semibold text-slate-600">
                     <AlertTriangle className="w-4 h-4" /> {isEmail ? "Email" : "WhatsApp"} is configured but disabled.
-                    <Link to={isEmail ? "/integrations" : "/communications/whatsapp-integration"} className="underline font-black">Enable it →</Link>
+                    <Link to={isEmail ? "/integrations" : "/integrations/whatsapp"} className="underline font-black">Enable it →</Link>
                 </div>
             )}
             {chStatus?.configured && chStatus?.enabled && (
                 <div className="mb-5 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center gap-2 text-sm font-semibold text-emerald-700">
                     <CheckCircle2 className="w-4 h-4" />
-                    {isEmail ? "Gateway active and ready." : (chStatus?.provider === "qr" ? "Connected via scanned WhatsApp — ready to send." : "WhatsApp API active and ready.")}
+                    {isEmail ? "Gateway active and ready." : chStatus?.provider === "platform_qr"
+                        ? "Sending through the ShuleCloud admin's shared WhatsApp session."
+                        : chStatus?.provider === "platform_api"
+                            ? "Sending through the ShuleCloud admin's shared Meta Cloud account."
+                            : chStatus?.provider === "qr"
+                                ? "Connected via this school's scanned WhatsApp — ready to send."
+                                : "This school's Meta WhatsApp API is active and ready."}
                 </div>
             )}
 

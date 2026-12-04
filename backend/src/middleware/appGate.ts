@@ -25,6 +25,9 @@ const matches = (path: string, prefix: string) => path === prefix || path.starts
 
 export async function appGate(req: Request, res: Response, next: NextFunction) {
     try {
+        // Meta calls this public endpoint without a school session. App switches
+        // must not block the platform webhook when a tenant context is present.
+        if (req.path === '/whatsapp/callback') return next();
         const tid = (req as any).tenantContext?.tenantId;
         if (!tid) return next();
         const off = await disabledAppsFor(tid);

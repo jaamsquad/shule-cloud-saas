@@ -27,7 +27,7 @@ export const tenancyMiddleware = async (req: Request, res: Response, next: NextF
 
     // Skip tenancy for public/owner/registration routes
     const publicPrefixes = ['/api/v1/onboard', '/api/v1/owner', '/api/v1/org', '/api/v1/auth/smart-login', '/api/v1/public', '/api/v1/mpesa', '/api/mpesa', '/api/v1/pesa', '/api/pesa'];
-    if (publicPrefixes.some(p => path.startsWith(p))) {
+    if (path.split('?')[0] === '/api/v1/whatsapp/callback' || publicPrefixes.some(p => path.startsWith(p))) {
         return next();
     }
 

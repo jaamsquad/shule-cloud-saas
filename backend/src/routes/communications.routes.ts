@@ -1,9 +1,8 @@
 import { Router } from 'express';
 import {
-    sendEmail, sendWhatsApp, resolveEmails, resolvePhones, getCommSettings, dbFromReq, schoolIdFromReq,
+    sendEmail, sendWhatsApp, resolveEmails, resolvePhones, getCommSettings, resolveWhatsAppSender, dbFromReq, schoolIdFromReq,
 } from '../services/communications.service';
 import { buildResultMessages, listResultSources } from '../services/smsGateway.service';
-import { whatsAppManager } from '../services/whatsapp/SessionManager';
 
 const router = Router();
 
@@ -194,17 +193,17 @@ router.get('/communications/status', async (req, res) => {
             emailCounts[a] = (await resolveEmails(db, a)).length;
             phoneCounts[a] = (await resolvePhones(db, a)).length;
         }
-        // WhatsApp is "ready" when the QR session is connected (preferred) OR the
-        // Meta Cloud API is configured. The QR session needs no separate enable flag.
+        // Match the send path so school-owned and shared admin accounts report
+        // the same readiness and selected provider in the composer.
         const schoolId = schoolIdFromReq(req);
-        const qrConnected = schoolId ? (await whatsAppManager.getStatus(schoolId)).status === 'connected' : false;
-        const apiConfigured = !!(s.whatsappApiKey && s.whatsappPhoneNumberId);
-        const waConfigured = qrConnected || apiConfigured;
-        const waEnabled = qrConnected || (apiConfigured && !!s.whatsappEnabled);
+        const sender = await resolveWhatsAppSender(s, schoolId);
+        const schoolQrSelected = sender?.kind === 'qr' && sender.sessionId === schoolId;
+        const waConfigured = !!sender;
+        const waEnabled = !!sender && (schoolQrSelected || s.whatsappEnabled === true);
 
         res.json({
             email: { enabled: !!s.emailEnabled, configured: !!(s.smtpHost && s.smtpUser && s.smtpPass), counts: emailCounts },
-            whatsapp: { enabled: waEnabled, configured: waConfigured, provider: qrConnected ? 'qr' : (apiConfigured ? 'api' : null), counts: phoneCounts },
+            whatsapp: { enabled: waEnabled, configured: waConfigured, provider: sender?.provider || null, counts: phoneCounts },
         });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });

@@ -39,11 +39,14 @@ export const getCommSettings = async (db: Db): Promise<any> => {
             merged.emailFromAddress = mailgun.fromEmail || merged.emailFromAddress;
         }
 
-        // WhatsApp API (Meta Cloud) — used when no scanned QR session is active.
-        if (wa && (wa.enabled || wa.accessToken)) {
+        // Per-school WhatsApp credentials and sender selection. A school may
+        // use its own Meta account or request the platform's shared account.
+        if (wa) {
+            merged.whatsappEnabled = typeof wa.enabled === 'boolean' ? wa.enabled : merged.whatsappEnabled;
             merged.whatsappApiKey = wa.accessToken || merged.whatsappApiKey;
             merged.whatsappPhoneNumberId = wa.phoneNumberId || merged.whatsappPhoneNumberId;
             merged.whatsappBusinessId = wa.businessId || merged.whatsappBusinessId;
+            merged.whatsappAccountMode = wa.accountMode || merged.whatsappAccountMode;
         }
 
         return merged;
@@ -125,6 +128,53 @@ const plainToHtml = (msg: string) =>
 
 export interface SendResult { to: string; status: 'sent' | 'failed'; error?: string | null; messageId?: string }
 
+export type WhatsAppSender =
+    | { kind: 'api'; provider: 'api' | 'platform_api'; token: string; phoneId: string }
+    | { kind: 'qr'; provider: 'qr' | 'platform_qr'; sessionId: string };
+
+/** Resolve a complete credential/session pair without mixing school and platform credentials. */
+export const resolveWhatsAppSender = async (settings: any, schoolId?: string): Promise<WhatsAppSender | null> => {
+    const { whatsAppManager } = await import('./whatsapp/SessionManager');
+    const ownToken = String(settings.whatsappApiKey || '').trim();
+    const ownPhoneId = String(settings.whatsappPhoneNumberId || '').trim();
+    const ownApi = ownToken && ownPhoneId ? { token: ownToken, phoneId: ownPhoneId } : null;
+    const platformToken = String(process.env.WHATSAPP_TOKEN || '').trim();
+    const platformPhoneId = String(process.env.WHATSAPP_PHONE_ID || '').trim();
+    const platformApi = platformToken && platformPhoneId ? { token: platformToken, phoneId: platformPhoneId } : null;
+
+    const mode = ['school', 'platform', 'auto'].includes(String(settings.whatsappAccountMode || ''))
+        ? String(settings.whatsappAccountMode) : 'auto';
+    const legacyProvider = !settings.whatsappAccountMode ? String(settings.whatsappProvider || '') : '';
+    const ownQrConnected = !!schoolId && (await whatsAppManager.getStatus(schoolId)).status === 'connected';
+
+    if (legacyProvider === 'qr') {
+        return ownQrConnected ? { kind: 'qr', provider: 'qr', sessionId: schoolId! } : null;
+    }
+    if (legacyProvider === 'api') {
+        const credentials = ownApi || platformApi;
+        return credentials ? { kind: 'api', provider: ownApi ? 'api' : 'platform_api', ...credentials } : null;
+    }
+
+    if (mode === 'school') {
+        if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
+        return ownQrConnected ? { kind: 'qr', provider: 'qr', sessionId: schoolId! } : null;
+    }
+
+    if (mode === 'platform') {
+        if (platformApi) return { kind: 'api', provider: 'platform_api', ...platformApi };
+        const platformQrConnected = (await whatsAppManager.getStatus('platform')).status === 'connected';
+        return platformQrConnected ? { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' } : null;
+    }
+
+    // Automatic mode preserves a school's active QR/API connection, then uses
+    // the admin's shared Meta API credentials or platform WhatsApp QR session.
+    if (ownQrConnected) return { kind: 'qr', provider: 'qr', sessionId: schoolId! };
+    if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
+    if (platformApi) return { kind: 'api', provider: 'platform_api', ...platformApi };
+    const platformQrConnected = (await whatsAppManager.getStatus('platform')).status === 'connected';
+    return platformQrConnected ? { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' } : null;
+};
+
 export const sendEmail = async (
     db: Db,
     { to, subject, message, html, from, attachments }: { to: string[]; subject: string; message?: string; html?: string; from?: string; attachments?: { filename: string; content: Buffer; contentType?: string }[] },
@@ -164,22 +214,18 @@ export const sendEmail = async (
 };
 
 // ─── WhatsApp ─────────────────────────────────────────────────────────────────
-// Two providers:
-//   • 'qr'  → the linked WhatsApp Web (Baileys) session for this school (default)
-//   • 'api' → the Meta WhatsApp Cloud API (token + phone-number id)
-// `schoolId` is required for the QR provider (selects the school's session).
+// A school can send from its own Meta/QR account, or explicitly use the
+// platform admin's shared Meta/QR account. Auto mode prefers a school's active
+// connection and falls back to the admin account when the school has none.
 export const sendWhatsApp = async (
     db: Db,
     { to, message, schoolId }: { to: string[]; message: string; schoolId?: string },
 ): Promise<SendResult[]> => {
     const s = await getCommSettings(db);
-
-    // Decide the provider. Prefer the explicit setting; otherwise auto-detect:
-    // a connected QR session wins, else fall back to the Meta API if configured.
-    const { whatsAppManager } = await import('./whatsapp/SessionManager');
-    const qrConnected = schoolId ? (await whatsAppManager.getStatus(schoolId)).status === 'connected' : false;
-    const apiConfigured = !!((s.whatsappApiKey || process.env.WHATSAPP_TOKEN) && (s.whatsappPhoneNumberId || process.env.WHATSAPP_PHONE_ID));
-    const provider = (s.whatsappProvider as string) || (qrConnected ? 'qr' : (apiConfigured ? 'api' : 'qr'));
+    const sender = await resolveWhatsAppSender(s, schoolId);
+    if (!sender) {
+        throw new Error('WhatsApp is not ready. Configure this school’s Meta Phone Number ID and Access Token, choose the shared admin account, or connect the required WhatsApp QR session.');
+    }
 
     const recipients = uniq(to.map(t => normalizePhone(t)));
     const results: SendResult[] = [];
@@ -191,41 +237,33 @@ export const sendWhatsApp = async (
         }).catch(() => {});
     };
 
-    // ── QR session (WhatsApp Web) ──────────────────────────────────────────────
-    if (provider === 'qr') {
-        if (!schoolId) throw new Error('WhatsApp session unavailable for this school.');
-        if (!qrConnected) {
-            throw new Error('WhatsApp is not connected. Open Communications → WhatsApp Integration and scan the QR code.');
-        }
+    // ── WhatsApp Web session (school or shared platform account) ───────────────
+    if (sender.kind === 'qr') {
         for (const r of recipients) {
             try {
-                const sent = await whatsAppManager.sendText(schoolId, r, message);
-                log({ to: r, status: 'sent', messageId: sent.id }, 'qr');
+                const { whatsAppManager } = await import('./whatsapp/SessionManager');
+                const sent = await whatsAppManager.sendText(sender.sessionId, r, message);
+                log({ to: r, status: 'sent', messageId: sent.id }, sender.provider);
             } catch (e: any) {
-                log({ to: r, status: 'failed', error: e.message }, 'qr');
+                log({ to: r, status: 'failed', error: e.message }, sender.provider);
             }
         }
         return results;
     }
 
     // ── Meta Cloud API ─────────────────────────────────────────────────────────
-    const token = s.whatsappApiKey || process.env.WHATSAPP_TOKEN;
-    const phoneId = s.whatsappPhoneNumberId || process.env.WHATSAPP_PHONE_ID;
-    if (!token || !phoneId) {
-        throw new Error('WhatsApp is not configured. Either scan the QR code in WhatsApp Integration, or set the Meta API key and Phone Number ID.');
-    }
     for (const r of recipients) {
         try {
-            const resp = await fetch(`https://graph.facebook.com/v19.0/${phoneId}/messages`, {
+            const resp = await fetch(`https://graph.facebook.com/v19.0/${sender.phoneId}/messages`, {
                 method: 'POST',
-                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${sender.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ messaging_product: 'whatsapp', to: r, type: 'text', text: { preview_url: false, body: message } }),
             });
             const data: any = await resp.json().catch(() => ({}));
             const ok = resp.ok && Array.isArray(data?.messages);
-            log({ to: r, status: ok ? 'sent' : 'failed', error: ok ? null : (data?.error?.message || `HTTP ${resp.status}`) }, 'api');
+            log({ to: r, status: ok ? 'sent' : 'failed', error: ok ? null : (data?.error?.message || `HTTP ${resp.status}`) }, sender.provider);
         } catch (e: any) {
-            log({ to: r, status: 'failed', error: e.message }, 'api');
+            log({ to: r, status: 'failed', error: e.message }, sender.provider);
         }
     }
     return results;

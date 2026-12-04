@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import {
     ArrowLeft, Check, Loader2, ExternalLink, RefreshCw, CheckCircle2,
     XCircle, AlertCircle, Eye, EyeOff, Copy, ChevronRight, Settings,
-    Zap, BookOpen, Info, TestTube
+    Zap, BookOpen, Info, TestTube, MessageCircle
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, Navigate } from "react-router-dom";
@@ -29,8 +29,12 @@ export default function IntegrationDetail() {
     const [showMasked, setShowMasked] = useState<Record<string, boolean>>({});
     const [testPhone, setTestPhone]   = useState("");
     const [testEmail, setTestEmail]   = useState("");
-    const [activeTab, setActiveTab]   = useState<"config" | "guide" | "webhook">("config");
+    const [activeTab, setActiveTab]   = useState<"config" | "guide" | "webhook">(key === "whatsapp" ? "webhook" : "config");
     const [loaded, setLoaded]         = useState(false);
+
+    useEffect(() => {
+        setActiveTab(key === "whatsapp" ? "webhook" : "config");
+    }, [key]);
 
     // SMS gateways share one priority order. Switching one ON while another is on asks what to do.
     const isSmsApi = SMS_API_KEYS.includes(key || "");
@@ -123,11 +127,18 @@ export default function IntegrationDetail() {
     };
 
     const copyToClipboard = (text: string) => {
-        navigator.clipboard.writeText(text).then(() => toast.success("Copied!"));
+        navigator.clipboard.writeText(text).then(() => toast.success("Copied!")).catch(() => toast.error("Clipboard access is unavailable"));
     };
 
     const webhookBase = `${API_ORIGIN}/api/v1`;   // callbacks go to the API domain, not the frontend
     const webhookUrl  = (intg as any).webhook ? `${webhookBase}/${(intg as any).webhook}` : null;
+    const whatsappEnvTemplate = [
+        `WHATSAPP_VERIFY_TOKEN=${config.verifyToken || "paste_your_chosen_verify_token"}`,
+        "WHATSAPP_APP_SECRET=paste_your_meta_app_secret",
+        "# Optional shared admin Meta Cloud sender (set both together)",
+        "WHATSAPP_TOKEN=paste_shared_admin_access_token",
+        "WHATSAPP_PHONE_ID=paste_shared_admin_phone_number_id",
+    ].join("\n");
     const hasTest     = !!(intg as any).testEndpoint;
     const needsPhone  = ["africas_talking","twilio","infobip"].includes(intg.key);
     const needsEmail  = ["sendgrid","mailgun","smtp"].includes(intg.key);
@@ -246,8 +257,15 @@ export default function IntegrationDetail() {
                                                     value={config[f.field] || ""}
                                                     onChange={e => updateField(f.field, e.target.value)}
                                                     placeholder={f.placeholder || ""}
-                                                    className="w-full h-11 px-4 pr-10 bg-gray-50 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 focus:outline-none focus:border-[#5C67F2] transition-colors"
+                                                    className={`w-full h-11 px-4 ${intg.key === "whatsapp" && f.field === "verifyToken" ? "pr-12" : f.masked ? "pr-10" : "pr-4"} bg-gray-50 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 focus:outline-none focus:border-[#5C67F2] transition-colors`}
                                                 />
+                                                {intg.key === "whatsapp" && f.field === "verifyToken" && !!config[f.field] && (
+                                                    <button type="button" onClick={() => copyToClipboard(config[f.field])}
+                                                        aria-label="Copy WhatsApp webhook verify token"
+                                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-[#5C67F2]">
+                                                        <Copy className="w-4 h-4" />
+                                                    </button>
+                                                )}
                                                 {f.masked && (
                                                     <button type="button"
                                                         onClick={() => setShowMasked(p => ({ ...p, [f.field]: !p[f.field] }))}
@@ -372,44 +390,126 @@ export default function IntegrationDetail() {
                 {/* ── WEBHOOK TAB ─────────────────────────────────────── */}
                 {activeTab === "webhook" && webhookUrl && (
                     <div className="space-y-4">
-                        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
-                            <h2 className="text-sm font-black text-gray-800 mb-2 flex items-center gap-2">
-                                <Zap className="w-4 h-4 text-[#5C67F2]" /> Your Callback / Webhook URL
-                            </h2>
-                            <p className="text-xs text-gray-500 font-medium mb-4">
-                                Paste this URL in your {intg.name} dashboard to receive payment confirmations and event notifications.
-                            </p>
-                            <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
-                                <code className="flex-1 text-sm font-mono text-[#5C67F2] break-all">{webhookUrl}</code>
-                                <button onClick={() => copyToClipboard(webhookUrl)}
-                                    className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#5C67F2] text-white text-[10px] font-black uppercase rounded-lg hover:bg-[#4a54c4] transition-all">
-                                    <Copy className="w-3 h-3" /> Copy
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
-                            <div className="flex items-start gap-3">
-                                <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-                                <div>
-                                    <p className="text-sm font-black text-amber-800 mb-1">Important</p>
-                                    <ul className="space-y-1 text-xs text-amber-700 font-medium list-disc list-inside">
-                                        <li>Make sure your server is publicly accessible (not localhost) for webhooks to work in production</li>
-                                        <li>Use the same URL in both the {intg.name} dashboard and the Callback URL field above</li>
-                                        <li>Test with sandbox/test mode before switching to live payments</li>
-                                    </ul>
+                        {intg.key === "whatsapp" ? (
+                            <>
+                                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 sm:p-6">
+                                    <h2 className="text-sm font-black text-emerald-900 mb-1 flex items-center gap-2">
+                                        <MessageCircle className="w-4 h-4" /> WhatsApp sending account for this school
+                                    </h2>
+                                    <p className="text-xs text-emerald-800 font-medium mb-4">
+                                        Choose a school-owned Meta account or send through the ShuleCloud admin account.
+                                    </p>
+                                    <select value={config.accountMode || "auto"} onChange={e => updateField("accountMode", e.target.value)}
+                                        className="w-full sm:max-w-xl h-11 px-4 bg-white border border-emerald-200 rounded-xl text-sm font-bold text-gray-700 focus:outline-none focus:border-emerald-500">
+                                        <option value="auto">Automatic — school connection first, admin account as fallback</option>
+                                        <option value="school">School's own WhatsApp connection only</option>
+                                        <option value="platform">ShuleCloud admin's shared WhatsApp account</option>
+                                    </select>
+                                    <p className="text-[11px] text-emerald-800 mt-2 font-medium">
+                                        {config.accountMode === "school"
+                                            ? "Uses this school's Meta credentials, or its connected school WhatsApp QR session."
+                                            : config.accountMode === "platform"
+                                                ? "Uses the admin Meta sender from WHATSAPP_TOKEN and WHATSAPP_PHONE_ID, or the connected Platform WhatsApp QR session."
+                                                : "Uses this school's connected QR or complete Meta credentials first; otherwise falls back to the admin Meta sender or Platform WhatsApp QR session."}
+                                    </p>
+                                    <p className="text-[11px] text-emerald-900 mt-3 font-bold">Remember to save your selection.</p>
                                 </div>
-                            </div>
-                        </div>
+
+                                <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
+                                    <h2 className="text-sm font-black text-gray-800 mb-2 flex items-center gap-2">
+                                        <Zap className="w-4 h-4 text-[#5C67F2]" /> Meta WhatsApp callback URL
+                                    </h2>
+                                    <p className="text-xs text-gray-500 font-medium mb-4">Paste this URL in Meta Developers → WhatsApp → Configuration → Webhook.</p>
+                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
+                                        <code className="flex-1 text-sm font-mono text-[#5C67F2] break-all">{webhookUrl}</code>
+                                        <button onClick={() => copyToClipboard(webhookUrl)}
+                                            className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#5C67F2] text-white text-[10px] font-black uppercase rounded-lg hover:bg-[#4a54c4] transition-all">
+                                            <Copy className="w-3 h-3" /> Copy URL
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
+                                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                                        <div>
+                                            <h3 className="text-sm font-black text-gray-800">Webhook Verify Token</h3>
+                                            <p className="text-xs text-gray-500 mt-1">This value is visible here. Use the exact same value in Meta and the backend's WHATSAPP_VERIFY_TOKEN setting.</p>
+                                        </div>
+                                        {config.verifyToken && <button onClick={() => copyToClipboard(config.verifyToken)} className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-[10px] font-black uppercase rounded-lg">
+                                            <Copy className="w-3 h-3" /> Copy token
+                                        </button>}
+                                    </div>
+                                    <div className="mt-3 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
+                                        <code className="text-sm font-mono text-gray-800 break-all">{config.verifyToken || "Add a token in Configuration, then save it here for easy copying."}</code>
+                                    </div>
+                                </div>
+
+                                <div className="bg-slate-900 rounded-2xl p-5 sm:p-6 text-white">
+                                    <div className="flex items-start justify-between gap-3 flex-wrap mb-3">
+                                        <div>
+                                            <h3 className="text-sm font-black">Backend environment setup</h3>
+                                            <p className="text-xs text-slate-300 mt-1">Copy this template to the backend environment, replace placeholders, and restart the API.</p>
+                                        </div>
+                                        <button onClick={() => copyToClipboard(whatsappEnvTemplate)} className="flex items-center gap-1.5 px-3 py-2 bg-white text-slate-900 text-[10px] font-black uppercase rounded-lg hover:bg-slate-100">
+                                            <Copy className="w-3 h-3" /> Copy .env template
+                                        </button>
+                                    </div>
+                                    <pre className="overflow-x-auto whitespace-pre rounded-xl bg-slate-950 border border-slate-700 p-4 text-xs leading-6 font-mono text-emerald-300">{whatsappEnvTemplate}</pre>
+                                    <p className="text-[11px] text-slate-300 mt-3">The shared admin Meta sender variables are optional; set both only when using the admin's Meta Cloud account. The Meta App Secret stays in the backend environment.</p>
+                                </div>
+
+                                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
+                                    <div className="flex items-start gap-3">
+                                        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                                        <div>
+                                            <p className="text-sm font-black text-amber-800 mb-1">Meta setup steps</p>
+                                            <ol className="space-y-1 text-xs text-amber-800 font-medium list-decimal list-inside">
+                                                <li>Set WHATSAPP_VERIFY_TOKEN and WHATSAPP_APP_SECRET on the backend.</li>
+                                                <li>Enter the identical verify token in Meta when subscribing to the WhatsApp Business Account webhook.</li>
+                                                <li>Subscribe to the messages field. Valid signed events are stored and duplicate deliveries are deduplicated.</li>
+                                            </ol>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
+                                    <h2 className="text-sm font-black text-gray-800 mb-2 flex items-center gap-2">
+                                        <Zap className="w-4 h-4 text-[#5C67F2]" /> Your Callback / Webhook URL
+                                    </h2>
+                                    <p className="text-xs text-gray-500 font-medium mb-4">Paste this URL in your {intg.name} dashboard to receive callback events.</p>
+                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
+                                        <code className="flex-1 text-sm font-mono text-[#5C67F2] break-all">{webhookUrl}</code>
+                                        <button onClick={() => copyToClipboard(webhookUrl)} className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#5C67F2] text-white text-[10px] font-black uppercase rounded-lg hover:bg-[#4a54c4] transition-all">
+                                            <Copy className="w-3 h-3" /> Copy
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
+                                    <div className="flex items-start gap-3">
+                                        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                                        <div>
+                                            <p className="text-sm font-black text-amber-800 mb-1">Important</p>
+                                            <ul className="space-y-1 text-xs text-amber-700 font-medium list-disc list-inside">
+                                                <li>Make sure your server is publicly accessible for webhooks to work in production.</li>
+                                                <li>Use the same URL in your provider dashboard.</li>
+                                                <li>Test with sandbox/test mode before switching to live.</li>
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        )}
 
                         {/* Events */}
-                        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
+                        {intg.key !== "whatsapp" && <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
                             <h3 className="text-sm font-black text-gray-800 mb-4">Events Handled</h3>
                             <div className="space-y-2">
                                 {[
-                                    { event: "payment.success",    desc: "Automatically marks invoice as paid in ShuleCloud" },
-                                    { event: "payment.failed",     desc: "Records failed attempt — no invoice update" },
-                                    { event: "payment.pending",    desc: "Marks invoice as partially paid (if partial)" },
+                                    { event: "payment.success", desc: "Automatically marks invoice as paid in ShuleCloud" },
+                                    { event: "payment.failed", desc: "Records failed attempt — no invoice update" },
+                                    { event: "payment.pending", desc: "Marks invoice as partially paid (if partial)" },
                                 ].map(e => (
                                     <div key={e.event} className="flex items-start gap-3 py-2.5 border-b border-gray-50 last:border-0">
                                         <code className="text-[10px] font-mono bg-indigo-50 text-[#5C67F2] px-2 py-1 rounded-lg flex-shrink-0 mt-0.5">{e.event}</code>
@@ -417,7 +517,7 @@ export default function IntegrationDetail() {
                                     </div>
                                 ))}
                             </div>
-                        </div>
+                        </div>}
                     </div>
                 )}
             </div>

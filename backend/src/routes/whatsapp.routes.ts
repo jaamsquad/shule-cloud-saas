@@ -19,6 +19,7 @@
  *   DELETE /whatsapp/admin/:schoolId/session
  */
 import { Router, Request, Response, NextFunction } from 'express';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import QRCode from 'qrcode';
 import { whatsAppManager } from '../services/whatsapp/SessionManager';
@@ -26,6 +27,86 @@ import { getMetaDb, getTenantDb, subdomainToDbName } from '../lib/mongodb';
 import { logEvent } from '../services/whatsapp/logger';
 
 const router = Router();
+
+type WebhookRequest = Request & { rawBody?: Buffer };
+
+function constantTimeStringEqual(left: string, right: string): boolean {
+    const a = Buffer.from(left, 'utf8');
+    const b = Buffer.from(right, 'utf8');
+    return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function hasValidMetaSignature(rawBody: Buffer | undefined, signature: string | undefined, appSecret: string): boolean {
+    if (!rawBody || !signature) return false;
+    const match = /^sha256=([a-f0-9]{64})$/i.exec(signature);
+    if (!match) return false;
+
+    const supplied = Buffer.from(match[1], 'hex');
+    const expected = createHmac('sha256', appSecret).update(rawBody).digest();
+    return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
+function isMetaWebhookPayload(body: any): boolean {
+    return !!body && typeof body === 'object'
+        && body.object === 'whatsapp_business_account'
+        && Array.isArray(body.entry)
+        && body.entry.length > 0
+        && body.entry.every((entry: any) => entry && typeof entry === 'object'
+            && Array.isArray(entry.changes)
+            && entry.changes.every((change: any) => change && typeof change === 'object'
+                && typeof change.field === 'string'
+                && change.value && typeof change.value === 'object'));
+}
+
+// Meta's webhook verification handshake. Configure the same token in Meta's
+// Webhooks settings and in the backend's WHATSAPP_VERIFY_TOKEN environment var.
+router.get('/whatsapp/callback', (req, res) => {
+    const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
+    if (!verifyToken) return res.status(503).type('text/plain').send('Webhook verification is not configured');
+
+    const mode = req.query['hub.mode'];
+    const suppliedToken = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    if (mode !== 'subscribe' || typeof suppliedToken !== 'string' || typeof challenge !== 'string'
+        || !constantTimeStringEqual(suppliedToken, verifyToken)) {
+        return res.status(403).type('text/plain').send('Forbidden');
+    }
+
+    return res.status(200).type('text/plain').send(challenge);
+});
+
+// Authenticate Meta's POST deliveries against the raw request bytes, then
+// durably record each payload before acknowledging it. The digest makes Meta
+// retries idempotent while retaining the message/status events for processing.
+router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
+    const appSecret = process.env.WHATSAPP_APP_SECRET;
+    if (!appSecret) return res.status(503).json({ message: 'Webhook signature verification is not configured' });
+
+    if (!hasValidMetaSignature(req.rawBody, req.get('x-hub-signature-256'), appSecret)) {
+        return res.status(401).json({ message: 'Invalid webhook signature' });
+    }
+    if (!isMetaWebhookPayload(req.body)) {
+        return res.status(400).json({ message: 'Invalid WhatsApp webhook payload' });
+    }
+
+    const eventId = createHash('sha256').update(req.rawBody!).digest('hex');
+    try {
+        await getMetaDb().collection('whatsapp_webhook_events').updateOne(
+            { _id: eventId },
+            { $setOnInsert: {
+                object: req.body.object,
+                entries: req.body.entry,
+                receivedAt: new Date(),
+            } },
+            { upsert: true },
+        );
+        return res.sendStatus(200);
+    } catch (error) {
+        // Do not ACK a delivery that could not be stored; Meta can retry it.
+        console.error('[WhatsApp] Failed to persist verified webhook event:', error);
+        return res.status(500).json({ message: 'Webhook event could not be processed' });
+    }
+});
 
 // ── School scope ─────────────────────────────────────────────────────────────
 function schoolIdOf(req: Request): string | null {
