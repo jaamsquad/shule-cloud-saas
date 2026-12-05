@@ -91,7 +91,12 @@ router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
 
     const eventId = createHash('sha256').update(req.rawBody!).digest('hex');
     try {
-        await getMetaDb().collection('whatsapp_webhook_events').updateOne(
+        await getMetaDb().collection<{
+            _id: string;
+            object: string;
+            entries: any[];
+            receivedAt: Date;
+        }>('whatsapp_webhook_events').updateOne(
             { _id: eventId },
             { $setOnInsert: {
                 object: req.body.object,
