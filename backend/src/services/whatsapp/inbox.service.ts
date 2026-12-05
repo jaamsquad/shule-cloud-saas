@@ -71,7 +71,7 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
         timestamp,
         createdAt: new Date(),
     };
-    const inserted = await db.collection('whatsapp_messages').updateOne(
+    const inserted = await db.collection<any>('whatsapp_messages').updateOne(
         { _id: messageId },
         { $setOnInsert: message },
         { upsert: true },
@@ -94,7 +94,7 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
         },
     };
     if (input.direction === 'inbound' && inserted.upsertedCount > 0) update.$inc = { unreadCount: 1 };
-    await db.collection('whatsapp_conversations').updateOne({ _id: phone }, update, { upsert: true });
+    await db.collection<any>('whatsapp_conversations').updateOne({ _id: phone }, update, { upsert: true });
 }
 
 export async function updateWhatsAppMessageStatus(
@@ -106,7 +106,7 @@ export async function updateWhatsAppMessageStatus(
 ): Promise<void> {
     const at = asDate(timestamp);
     await Promise.all([
-        db.collection('whatsapp_messages').updateOne(
+        db.collection<any>('whatsapp_messages').updateOne(
             { _id: String(messageId) },
             { $set: { status, statusAt: at, error: error || null } },
         ),

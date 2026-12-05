@@ -2978,7 +2978,7 @@ router.post('/schools/:sid/fees/defaulters/sms', requireRole('ADMIN'), async (re
                     } catch (e: any) { return { target, error: e.message }; }
                 }));
                 for (const outcome of outcomes) {
-                    if ('results' in outcome && outcome.results.some(x => x.status === 'sent')) report.push({ student: outcome.target.student, phone: outcome.target.phone, status: 'sent' });
+                    if ('results' in outcome && outcome.results?.some(x => x.status === 'sent')) report.push({ student: outcome.target.student, phone: outcome.target.phone, status: 'sent' });
                     else report.push({ student: outcome.target.student, phone: outcome.target.phone, status: 'failed', error: 'error' in outcome ? outcome.error : outcome.results.find(x => x.error)?.error || 'Not sent' });
                 }
             }

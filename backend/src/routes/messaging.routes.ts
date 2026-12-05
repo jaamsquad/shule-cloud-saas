@@ -215,7 +215,7 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
                     } catch (e: any) { return { error: e.message }; }
                 }));
                 for (const outcome of outcomes) {
-                    if ('results' in outcome && outcome.results.some(r => r.status === 'sent')) whatsappSent++;
+                    if ('results' in outcome && outcome.results?.some(r => r.status === 'sent')) whatsappSent++;
                     else {
                         whatsappFailed++;
                         whatsappError = whatsappError || ('error' in outcome ? outcome.error : outcome.results.find((r: any) => r.error)?.error) || 'WhatsApp message was not sent';

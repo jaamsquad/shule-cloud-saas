@@ -226,12 +226,7 @@ router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
         // Keep a school's signed callback payload in that school's own database.
         // Only the shared platform callback belongs in the metadata database.
         const eventDb = webhookSchool?.db || getMetaDb();
-        await eventDb.collection<{
-            _id: string;
-            object: string;
-            entries: any[];
-            receivedAt: Date;
-        }>('whatsapp_webhook_events').updateOne(
+        await eventDb.collection('whatsapp_webhook_events').updateOne(
             { _id: eventId },
             { $setOnInsert: {
                 object: req.body.object,
@@ -273,8 +268,11 @@ async function requireWhatsAppInboxAccess(req: Request, res: Response): Promise<
     }
 
     try {
-        const id = ObjectId.isValid(String(user.staffId)) ? new ObjectId(String(user.staffId)) : String(user.staffId);
-        const staff = await req.tenantDb.collection('staff').findOne({ _id: id });
+        if (!ObjectId.isValid(String(user.staffId))) {
+            res.status(403).json({ message: 'Only authorized school staff can access WhatsApp conversations' });
+            return false;
+        }
+        const staff = await req.tenantDb.collection('staff').findOne({ _id: new ObjectId(String(user.staffId)) });
         if (!staff) {
             res.status(403).json({ message: 'Only authorized school staff can access WhatsApp conversations' });
             return false;
@@ -400,7 +398,7 @@ router.get('/whatsapp/inbox/:phone/messages', async (req, res) => {
         if (!db) return res.status(401).json({ message: 'School database is unavailable' });
         const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
         if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
-        await db.collection('whatsapp_conversations').updateOne({ _id: phone }, { $set: { unreadCount: 0 } });
+        await db.collection<any>('whatsapp_conversations').updateOne({ _id: phone }, { $set: { unreadCount: 0 } });
         await db.collection('whatsapp_messages').updateMany({ conversationId: phone, direction: 'inbound', readAt: { $exists: false } }, { $set: { readAt: new Date() } });
         const limit = Math.max(1, Math.min(250, Number(req.query.limit) || 150));
         const rows = await db.collection('whatsapp_messages').find({ conversationId: phone }).sort({ timestamp: -1 }).limit(limit).toArray();
@@ -425,7 +423,7 @@ router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, r
         if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
         if (!text) return res.status(400).json({ message: 'Message is required' });
         if (text.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters' });
-        const conversation = await db.collection('whatsapp_conversations').findOne({ _id: phone });
+        const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
         if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
         const actor = req.tenantContext?.user;
         const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
