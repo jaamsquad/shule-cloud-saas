@@ -26,6 +26,7 @@ export default function ParentMessaging() {
     const [subject, setSubject] = useState("");
     const [body, setBody] = useState("");
     const [sendSms, setSendSms] = useState(true);   // also send an SMS via the gateway
+    const [sendWhatsapp, setSendWhatsapp] = useState(false);
     const [includeLink, setIncludeLink] = useState(true);            // online result link (Results only)
     const [email, setEmail] = useState<"none" | "pdf" | "text">("none");   // Results only
     const [kind, setKind] = useState<"exam" | "year">("exam");   // Results: one exam, or the whole-year report (Term 3 only)
@@ -69,12 +70,13 @@ export default function ParentMessaging() {
 
     const send = useMutation({
         mutationFn: async () => (await api.post("/messaging/compose", {
-            type, subject, body, sendSms,
+            type, subject, body, sendSms, sendWhatsapp,
             ...(scope === "student" ? { studentId } : { classId, className: cls?.name || "", streamId, streamName: stream?.name || "", classLabel }),
             ...(type === "Results" ? (kind === "year" ? { yearly: true, year: yearlyInfo?.year, includeLink, email } : { examId, includeLink, email, ...(termKey ? { term: tName, year: tYear } : {}) }) : {}),
         })).data,
         onSuccess: (d: any) => {
-            toast.success(`Sent to ${d.sent} parent(s)${d.smsSent ? ` · ${d.smsSent} SMS` : ""}${d.emailSent ? ` · ${d.emailSent} email` : ""}.`);
+            toast.success(`Sent to ${d.sent} parent(s)${d.smsSent ? ` · ${d.smsSent} SMS` : ""}${d.whatsappSent ? ` · ${d.whatsappSent} WhatsApp` : ""}${d.emailSent ? ` · ${d.emailSent} email` : ""}.`);
+            if (d.whatsappFailed) toast.warning(`${d.whatsappFailed} WhatsApp message(s) failed${d.whatsappError ? `: ${d.whatsappError}` : ""}`);
             if (d.emailFailed) toast.error(`${d.emailFailed} email(s) failed${d.emailError ? `: ${d.emailError}` : ""}`);
             else if (d.emailSkipped) toast.info(`${d.emailSkipped} parent(s) have no email address on file.`);
             setSubject(""); setBody("");
@@ -217,6 +219,9 @@ export default function ParentMessaging() {
 
                 <label className="flex items-center gap-2 text-sm font-bold text-slate-600">
                     <input type="checkbox" checked={sendSms} onChange={e => setSendSms(e.target.checked)} /> Also send SMS to parents
+                </label>
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-600">
+                    <input type="checkbox" checked={sendWhatsapp} onChange={e => setSendWhatsapp(e.target.checked)} /> Also send WhatsApp to parents
                 </label>
                 <button onClick={() => send.mutate()} disabled={send.isPending || !ready} className="h-11 px-5 rounded-xl bg-[#5C67F2] text-white font-bold text-sm flex items-center gap-1.5 disabled:opacity-50">
                     {send.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send to Parents

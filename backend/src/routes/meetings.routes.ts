@@ -11,7 +11,7 @@ import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import { ObjectId, Db } from 'mongodb';
 import { getMetaDb, getTenantDb, subdomainToDbName } from '../lib/mongodb';
-import { dbFromReq, schoolIdFromReq, sendEmail, normalizePhone } from '../services/communications.service';
+import { dbFromReq, schoolIdFromReq, sendEmail, sendWhatsApp, normalizePhone } from '../services/communications.service';
 
 const router = Router();
 const oid = (v: any) => { try { return new ObjectId(String(v)); } catch { return null; } };
@@ -189,8 +189,8 @@ const readMeeting = (b: any) => {
         classNames: (Array.isArray(b.audience?.classNames) ? b.audience.classNames : []).map(String).slice(0, 100),
         custom: (Array.isArray(b.audience?.custom) ? b.audience.custom : []).slice(0, 1000).map((c: any) => ({ id: String(c.id || ''), name: String(c.name || ''), role: String(c.role || ''), phone: String(c.phone || ''), email: String(c.email || ''), meta: String(c.meta || '') })),
     };
-    const reminder = b.reminder && Number(b.reminder.minutesBefore) > 0 && (b.reminder.sms || b.reminder.email)
-        ? { minutesBefore: Math.min(10080, Number(b.reminder.minutesBefore)), sms: !!b.reminder.sms, email: !!b.reminder.email, sentAt: null as Date | null }
+    const reminder = b.reminder && Number(b.reminder.minutesBefore) > 0 && (b.reminder.sms || b.reminder.whatsapp || b.reminder.email)
+        ? { minutesBefore: Math.min(10080, Number(b.reminder.minutesBefore)), sms: !!b.reminder.sms, whatsapp: !!b.reminder.whatsapp, email: !!b.reminder.email, sentAt: null as Date | null }
         : null;
     return {
         title: title.slice(0, 160),
@@ -301,7 +301,7 @@ export async function notifyMeeting(db: Db, schoolId: string, school: string, m:
     const emailSubject = String(opts.emailSubject || ({ invite: 'Invitation: {title} — {date}', reminder: 'Reminder: {title} — {date}', update: 'Updated: {title} — {date}', cancel: 'Cancelled: {title}' } as any)[kind]);
     const emailBody = String(opts.emailBody || `Dear {name},\n\n${{ invite: 'You are invited to {title}.', reminder: 'This is a reminder of {title}.', update: '{title} has been updated.', cancel: '{title} has been cancelled.' }[kind as 'invite']}\n\nDate: {date}\nTime: {time}\nVenue: {location}${m.link ? '\nJoin: {link}' : ''}${m.description && kind !== 'cancel' ? `\n\n${m.description}` : ''}\n\nKind regards,\n{school}`);
 
-    const result: any = { kind, at: new Date(), by, recipients: recipients.length, sms: null, email: null };
+    const result: any = { kind, at: new Date(), by, recipients: recipients.length, sms: null, whatsapp: null, email: null };
     if (opts.sms) {
         const { queueSms } = await import('../services/smsGateway.service');
         const withPhone = recipients.filter(r => r.phone);
@@ -317,6 +317,18 @@ export async function notifyMeeting(db: Db, schoolId: string, school: string, m:
             }
         }
         result.sms = { targeted: withPhone.length, queued, sent, failed, skipped: recipients.length - withPhone.length };
+    }
+    if (opts.whatsapp) {
+        const withPhone = recipients.filter(r => r.phone);
+        let sent = 0, failed = 0;
+        for (const x of withPhone) {
+            try {
+                const rows = await sendWhatsApp(db, { to: [x.phone], message: fillTemplate(smsText, { ...base, name: x.name }), schoolId });
+                if (rows.some(r => r.status === 'sent')) sent++;
+                else failed++;
+            } catch { failed++; }
+        }
+        result.whatsapp = { targeted: withPhone.length, sent, failed, skipped: recipients.length - withPhone.length };
     }
     if (opts.email) {
         const withEmail = recipients.filter(r => r.email);
@@ -340,7 +352,7 @@ router.post('/meetings/:id/notify', async (req: any, res) => {
         const m: any = await db.collection('school_meetings').findOne({ _id: oid(req.params.id) as any });
         if (!m) return res.status(404).json({ message: 'Meeting not found' });
         const b = req.body || {};
-        if (!b.sms && !b.email) return res.status(400).json({ message: 'Choose SMS, email or both' });
+        if (!b.sms && !b.whatsapp && !b.email) return res.status(400).json({ message: 'Choose SMS, WhatsApp, email or a combination' });
         const kind = m.status === 'cancelled' ? 'cancel' : b.kind;
         const r = await notifyMeeting(db, String(schoolIdFromReq(req) || ''), await schoolName(req), m, { ...b, kind }, req.commUser.name);
         for (const id of (Array.isArray(b.templateIds) ? b.templateIds : [])) await db.collection('message_templates').updateOne({ _id: oid(id) as any }, { $inc: { usageCount: 1 }, $set: { lastUsedAt: now() } }).catch(() => {});
@@ -367,7 +379,7 @@ export async function sendDueMeetingReminders() {
                     // claim it so two servers never send the same reminder
                     const claimed = await db.collection('school_meetings').updateOne({ _id: m._id, 'reminder.sentAt': null }, { $set: { 'reminder.sentAt': new Date() } });
                     if (!claimed.modifiedCount) continue;
-                    await notifyMeeting(db, String(t._id), t.instituteName || t.name || 'School', m, { kind: 'reminder', sms: m.reminder.sms, email: m.reminder.email }, 'auto-reminder').catch(() => {});
+                    await notifyMeeting(db, String(t._id), t.instituteName || t.name || 'School', m, { kind: 'reminder', sms: m.reminder.sms, whatsapp: m.reminder.whatsapp, email: m.reminder.email }, 'auto-reminder').catch(() => {});
                 }
             } catch { /* next school */ }
         }

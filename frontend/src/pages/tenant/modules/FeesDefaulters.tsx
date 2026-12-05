@@ -17,6 +17,7 @@ export default function FeesDefaulters() {
     const [minBalance, setMinBalance] = useState("0");
     const [classFilter, setClassFilter] = useState("ALL");
     const [smsTemplate, setSmsTemplate] = useState("Dear Parent, student {name} has a fee balance of KSh {amount}. Please clear promptly.");
+    const [channel, setChannel] = useState<"sms" | "whatsapp">("sms");
     const [isSendingSMS, setIsSendingSMS] = useState(false);
 
     const queryClient = useQueryClient();
@@ -48,11 +49,11 @@ export default function FeesDefaulters() {
         setIsSendingSMS(true);
         try {
             const student_ids = Array.from(new Set(list.map((d: any) => d.student_id)));
-            const r = (await api.post(`/schools/default/fees/defaulters/sms`, { student_ids, template: smsTemplate })).data?.data || {};
+            const r = (await api.post(`/schools/default/fees/defaulters/sms`, { student_ids, template: smsTemplate, channel })).data?.data || {};
             const parts = [`${r.sent_count || 0} sent`];
             if (r.failed_count) parts.push(`${r.failed_count} failed`);
             if (r.skipped_count) parts.push(`${r.skipped_count} skipped (no phone or no balance)`);
-            (r.sent_count ? toast.success : toast.error)(`SMS reminders: ${parts.join(" · ")}`);
+            (r.sent_count ? toast.success : toast.error)(`${channel === "whatsapp" ? "WhatsApp" : "SMS"} reminders: ${parts.join(" · ")}`);
             const firstErr = (r.delivery_report || []).find((x: any) => x.status === "failed")?.error;
             if (firstErr) toast.error(firstErr);
         } catch (e: any) {
@@ -68,7 +69,7 @@ export default function FeesDefaulters() {
     };
 
     return (
-        <FeesPage title="Defaulters" subtitle="Students with overdue balances. Filter by class, amount or days late and send SMS reminders." icon={AlertTrianglePageIcon} actions={<>
+        <FeesPage title="Defaulters" subtitle="Students with overdue balances. Filter by class, amount or days late and send SMS or WhatsApp reminders." icon={AlertTrianglePageIcon} actions={<>
                 <button
                     onClick={handleExportDefaulters}
                     className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase tracking-widest shadow-lg transition-all"
@@ -174,10 +175,11 @@ export default function FeesDefaulters() {
                     <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4 relative overflow-hidden">
                         <div className="flex items-center justify-between gap-2">
                             <h3 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
-                                Bulk SMS Reminder <Bell className="w-4 h-4 text-slate-500" />
+                                Bulk {channel === "whatsapp" ? "WhatsApp" : "SMS"} Reminder <Bell className="w-4 h-4 text-slate-500" />
                             </h3>
-                            <TemplatePicker channel="sms" align="right" onPick={t => setSmsTemplate(t.body)} />
+                            {channel === "sms" && <TemplatePicker channel="sms" align="right" onPick={t => setSmsTemplate(t.body)} />}
                         </div>
+                        <div className="flex gap-2">{([['sms', 'SMS'], ['whatsapp', 'WhatsApp']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setChannel(value)} className={`h-8 px-3 rounded-lg border text-xs font-bold ${channel === value ? "bg-slate-800 text-white border-slate-800" : "bg-white text-slate-600 border-slate-200"}`}>{label}</button>)}</div>
                         <textarea
                             value={smsTemplate}
                             onChange={(e) => setSmsTemplate(e.target.value)}
@@ -192,7 +194,7 @@ export default function FeesDefaulters() {
                             className="w-full h-10 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
                         >
                             {isSendingSMS ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquare className="w-4 h-4" />}
-                            Send Reminders ({list.length})
+                            Send {channel === "whatsapp" ? "WhatsApp" : "SMS"} Reminders ({list.length})
                         </button>
                     </div>
                 </div>

@@ -24,7 +24,7 @@ class StudentRepository {
     return Student.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
 
-  /// Send an SMS to a student's parent (branded + logged for the admin).
-  Future<void> messageParent(String studentId, String message) =>
-      _dio.post('/driver/students/message', data: {'studentId': studentId, 'message': message});
+  /// Send SMS or WhatsApp to a student's parent (logged for the admin).
+  Future<void> messageParent(String studentId, String message, {String channel = 'sms'}) =>
+      _dio.post('/driver/students/message', data: {'studentId': studentId, 'message': message, 'channel': channel});
 }

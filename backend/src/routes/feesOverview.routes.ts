@@ -174,6 +174,8 @@ router.post('/fees/overview/notify', async (req, res) => {
         if (!overdue.length) return res.status(400).json({ message: 'There are no overdue invoices to remind.' });
         const stu = await studentMap(d, Array.from(new Set(overdue.map(i => i.sid))));
         const { queueSms } = await import('../services/smsGateway.service');
+        const { sendWhatsApp } = await import('../services/communications.service');
+        const channel = req.body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
         const schoolId = String((req as any).tenantContext?.tenantId || 'default');
         // one reminder per student, covering everything they owe
         const per = new Map<string, number>(); overdue.forEach(i => per.set(i.sid, (per.get(i.sid) || 0) + i.balance));
@@ -181,10 +183,16 @@ router.post('/fees/overview/notify', async (req, res) => {
         for (const [sid, bal] of per) {
             const s = stu.get(sid); const phone = s?.parentPhone || s?.fatherPhone || s?.motherPhone || s?.guardianPhone || s?.phone;
             if (!phone) { noPhone++; continue; }
-            const r: any = await queueSms(d, schoolId, [phone], `Dear parent, ${nameOf(s)} has an outstanding fee balance of KES ${Math.round(bal).toLocaleString('en-KE')}. Kindly clear it as soon as possible. Thank you.`, { audience: 'fee_overdue' });
-            if (r.provider === 'device' || r.sent > 0) sent++; else { failed++; lastError = r.error || lastError; }
+            const message = `Dear parent, ${nameOf(s)} has an outstanding fee balance of KES ${Math.round(bal).toLocaleString('en-KE')}. Kindly clear it as soon as possible. Thank you.`;
+            if (channel === 'whatsapp') {
+                const r: any[] = await sendWhatsApp(d, { to: [phone], message, schoolId });
+                if (r.some(x => x.status === 'sent')) sent++; else { failed++; lastError = r.find(x => x.error)?.error || lastError; }
+            } else {
+                const r: any = await queueSms(d, schoolId, [phone], message, { audience: 'fee_overdue' });
+                if (r.provider === 'device' || r.sent > 0) sent++; else { failed++; lastError = r.error || lastError; }
+            }
         }
-        res.json({ sent, failed, noPhone, message: lastError });
+        res.json({ channel, sent, failed, noPhone, message: lastError });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 

@@ -38,6 +38,7 @@ export interface PendingSmsApproval {
     _id?: ObjectId;
     message: string;
     numbers: string[];
+    channel?: 'sms' | 'whatsapp';
     audience?: string | null;
     scheduledAt?: Date | null;
     requestedBy: { staffId: string | null; name: string; role: string };

@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { PageTitle, PanelCard } from "../../PortalShell";
 import type { StaffCtx } from "../StaffLayout";
 
-const MAX_LEN = 320;   // ~2 SMS segments; a soft guide, not enforced server-side
+const MAX_SMS_LEN = 320;   // ~2 SMS segments; a soft guide, not enforced server-side
+const MAX_WHATSAPP_LEN = 4096;
 
 export default function StaffMessageParents() {
     const { api } = useOutletContext<StaffCtx>();
@@ -14,6 +15,7 @@ export default function StaffMessageParents() {
     const [tab, setTab] = useState<"compose" | "history">("compose");
     const [className, setClassName] = useState("");
     const [message, setMessage] = useState("");
+    const [channel, setChannel] = useState<"sms" | "whatsapp">("sms");
     const [selected, setSelected] = useState<Record<string, boolean>>({});
 
     // Classes the teacher may message + their students (with parent-phone availability).
@@ -51,11 +53,12 @@ export default function StaffMessageParents() {
     const send = useMutation({
         mutationFn: async () => (await api.post("/staff-portal/message-parents", {
             message: message.trim(),
+            channel,
             className: activeClass?.className,
             studentIds: selectedIds.length > 0 ? selectedIds : undefined,   // undefined = whole class
         })).data,
         onSuccess: (d: any) => {
-            toast.success(d.message || "Message sent");
+            (d.failed ? toast.warning : toast.success)(d.message || "Message sent");
             setMessage(""); setSelected({});
             qc.invalidateQueries({ queryKey: ["staff_msg_history"] });
         },
@@ -143,12 +146,15 @@ export default function StaffMessageParents() {
                                     {send.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send to {recipientCount}
                                 </button>
                             }>
-                            <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, MAX_LEN))} rows={4}
+                            <div className="flex gap-2 mb-3">
+                                {([['sms', 'SMS'], ['whatsapp', 'WhatsApp']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setChannel(value)} className={`px-3 py-1.5 rounded border text-xs font-bold ${channel === value ? "bg-[#159a52] border-[#159a52] text-white" : "bg-white border-slate-200 text-slate-600"}`}>{label}</button>)}
+                            </div>
+                            <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, channel === "sms" ? MAX_SMS_LEN : MAX_WHATSAPP_LEN))} rows={4}
                                 placeholder="e.g. Dear parent, kindly ensure your child completes the assigned homework by Monday. Thank you."
                                 className="w-full px-3 py-2 border border-black/10 rounded text-sm focus:outline-none focus:ring-2 focus:ring-[#159a52]/40" />
                             <div className="flex items-center justify-between mt-1">
-                                <p className="text-[11px] text-slate-400">The school name is added automatically. Sent as SMS.</p>
-                                <p className="text-[11px] text-slate-400">{message.length}/{MAX_LEN}</p>
+                                <p className="text-[11px] text-slate-400">The school name is added automatically. Sent via {channel === "sms" ? "SMS" : "WhatsApp"}.</p>
+                                <p className="text-[11px] text-slate-400">{message.length}/{channel === "sms" ? MAX_SMS_LEN : MAX_WHATSAPP_LEN}</p>
                             </div>
                         </PanelCard>
                     </>
@@ -166,7 +172,7 @@ export default function StaffMessageParents() {
                                 <div key={h._id} className="py-3 flex items-start justify-between gap-3">
                                     <div className="min-w-0">
                                         <p className="text-sm text-slate-700">{h.message}</p>
-                                        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1"><Phone className="w-3 h-3" /> {h.phone} · {h.createdAt ? new Date(h.createdAt).toLocaleString() : ""}</p>
+                                        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1"><Phone className="w-3 h-3" /> {h.phone} · {h.channel || "sms"} · {h.createdAt ? new Date(h.createdAt).toLocaleString() : ""}</p>
                                     </div>
                                     <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full flex-shrink-0 flex items-center gap-1 ${h.status === "sent" ? "bg-emerald-100 text-emerald-700" : h.status === "failed" ? "bg-rose-100 text-rose-700" : "bg-blue-100 text-blue-700"}`}>
                                         {h.status === "sent" && <Check className="w-3 h-3" />}{h.status}

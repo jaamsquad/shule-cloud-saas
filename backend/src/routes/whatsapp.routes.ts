@@ -22,9 +22,13 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import jwt from 'jsonwebtoken';
 import QRCode from 'qrcode';
+import { ObjectId } from 'mongodb';
 import { whatsAppManager } from '../services/whatsapp/SessionManager';
 import { getMetaDb, getTenantDb, subdomainToDbName } from '../lib/mongodb';
 import { logEvent } from '../services/whatsapp/logger';
+import { getCommSettings, resolveWhatsAppSender } from '../services/communications.service';
+import { findWhatsAppContactName, normalizeWhatsAppPhone, recordWhatsAppMessage, updateWhatsAppMessageStatus } from '../services/whatsapp/inbox.service';
+import { resolveStaffPermissions } from '../lib/permissions';
 
 const router = Router();
 
@@ -58,10 +62,126 @@ function isMetaWebhookPayload(body: any): boolean {
                 && change.value && typeof change.value === 'object'));
 }
 
+const messageTextOf = (message: any): { text: string; type: string } => {
+    const type = String(message?.type || 'text');
+    const text = message?.text?.body
+        || message?.button?.text
+        || message?.interactive?.button_reply?.title
+        || message?.interactive?.list_reply?.title
+        || message?.image?.caption
+        || message?.video?.caption
+        || message?.document?.caption
+        || (type === 'location' ? `Location: ${message?.location?.latitude}, ${message?.location?.longitude}` : '');
+    return { text: String(text || (type === 'text' ? '' : `[${type} message]`)), type };
+};
+
+async function tenantsUsingMetaPhone(phoneNumberId: string): Promise<Array<{ db: any; schoolId: string; provider: string }>> {
+    const tenants = await getMetaDb().collection('Tenant').find({ status: 'active' }).project({ _id: 1, subdomain: 1, databaseName: 1 }).toArray();
+    const ownMatches: Array<{ db: any; schoolId: string; provider: string }> = [];
+    const platformMatches: Array<{ db: any; schoolId: string; provider: string }> = [];
+    for (const tenant of tenants as any[]) {
+        try {
+            const schoolId = String(tenant._id);
+            const dbName = tenant.databaseName || subdomainToDbName(String(tenant.subdomain || schoolId));
+            const db = getTenantDb(dbName);
+            const sender = await resolveWhatsAppSender(await getCommSettings(db), schoolId);
+            if (sender?.kind === 'api' && sender.phoneId === phoneNumberId) {
+                (sender.provider === 'platform_api' ? platformMatches : ownMatches).push({ db, schoolId, provider: sender.provider });
+            }
+        } catch { /* a broken tenant config should not block other schools' webhook events */ }
+    }
+    // A phone ID configured as an own-school account must have one clear owner.
+    // If duplicated across tenants, drop it rather than expose one school's chat
+    // history in another school's inbox. Shared platform senders are contact-mapped below.
+    if (ownMatches.length === 1) return ownMatches;
+    if (ownMatches.length > 1) return [];
+    return platformMatches;
+}
+
+type WebhookSchool = { db: any; schoolId: string; settings: any };
+
+async function resolveWebhookSchool(school: string): Promise<WebhookSchool | null> {
+    const escaped = school.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tenant = await getMetaDb().collection('Tenant').findOne({
+        status: 'active', subdomain: { $regex: `^${escaped}$`, $options: 'i' },
+    });
+    if (!tenant) return null;
+    const schoolId = String(tenant._id);
+    const db = getTenantDb(tenant.databaseName || subdomainToDbName(String(tenant.subdomain || schoolId)));
+    return { db, schoolId, settings: await getCommSettings(db) };
+}
+
+async function candidatesForWebhookPhone(phoneNumberId: string, school?: WebhookSchool): Promise<Array<{ db: any; schoolId: string; provider: string }>> {
+    if (!school) return tenantsUsingMetaPhone(phoneNumberId);
+
+    // Schools using their own Meta app get a tenant-specific callback URL. Accept
+    // only the phone number ID saved in that school's settings and route events
+    // into that database alone, even if another tenant has similar credentials.
+    const mode = String(school.settings.whatsappAccountMode || 'school');
+    if (mode !== 'platform'
+        && String(school.settings.whatsappPhoneNumberId || '') === phoneNumberId
+        && String(school.settings.whatsappApiKey || '')) {
+        return [{ db: school.db, schoolId: school.schoolId, provider: 'api' }];
+    }
+    // A school-tagged callback must never fan shared admin events into other
+    // tenant inboxes. Shared platform callbacks use the untagged base URL.
+    return [];
+}
+
+async function processMetaWebhookEntries(entries: any[], webhookSchool?: WebhookSchool): Promise<void> {
+    for (const entry of entries) {
+        for (const change of entry.changes || []) {
+            if (change.field !== 'messages') continue;
+            const value = change.value || {};
+            const phoneNumberId = String(value.metadata?.phone_number_id || '');
+            if (!phoneNumberId) continue;
+            const candidates = await candidatesForWebhookPhone(phoneNumberId, webhookSchool);
+            const profiles = new Map<string, string>();
+            for (const contact of value.contacts || []) if (contact.wa_id && contact.profile?.name) profiles.set(String(contact.wa_id), String(contact.profile.name));
+
+            for (const message of value.messages || []) {
+                const from = normalizeWhatsAppPhone(String(message.from || ''));
+                if (!from) continue;
+                for (const tenant of candidates) {
+                    const matchedName = await findWhatsAppContactName(tenant.db, from);
+                    // A shared ShuleCloud sender serves multiple schools. Route an
+                    // inbound chat only to tenants that recognize the phone number.
+                    if (tenant.provider === 'platform_api' && !matchedName) continue;
+                    const name = matchedName || profiles.get(String(message.from)) || null;
+                    const content = messageTextOf(message);
+                    await recordWhatsAppMessage(tenant.db, {
+                        messageId: String(message.id || ''), phone: from, text: content.text,
+                        direction: 'inbound', status: 'received', messageType: content.type,
+                        contactName: name || profiles.get(String(message.from)) || null,
+                        timestamp: message.timestamp, accountPhoneId: phoneNumberId,
+                        accountProvider: tenant.provider, accountId: phoneNumberId,
+                    });
+                }
+            }
+
+            for (const status of value.statuses || []) {
+                if (!status.id || !status.status) continue;
+                const error = status.errors?.[0]?.title || status.errors?.[0]?.message || null;
+                for (const tenant of candidates) await updateWhatsAppMessageStatus(tenant.db, String(status.id), String(status.status), status.timestamp, error);
+            }
+        }
+    }
+}
+
 // Meta's webhook verification handshake. Configure the same token in Meta's
 // Webhooks settings and in the backend's WHATSAPP_VERIFY_TOKEN environment var.
-router.get('/whatsapp/callback', (req, res) => {
-    const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
+router.get('/whatsapp/callback', async (req, res) => {
+    let verifyToken: string | undefined;
+    const schoolSlug = typeof req.query.school === 'string' ? req.query.school.trim() : '';
+    if (schoolSlug) {
+        try {
+            const school = await resolveWebhookSchool(schoolSlug);
+            if (!school) return res.status(404).type('text/plain').send('School webhook configuration was not found');
+            verifyToken = school.settings.whatsappVerifyToken;
+        } catch {
+            return res.status(500).type('text/plain').send('Could not load school webhook configuration');
+        }
+    } else verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
     if (!verifyToken) return res.status(503).type('text/plain').send('Webhook verification is not configured');
 
     const mode = req.query['hub.mode'];
@@ -79,7 +199,19 @@ router.get('/whatsapp/callback', (req, res) => {
 // durably record each payload before acknowledging it. The digest makes Meta
 // retries idempotent while retaining the message/status events for processing.
 router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
-    const appSecret = process.env.WHATSAPP_APP_SECRET;
+    const schoolSlug = typeof req.query.school === 'string' ? req.query.school.trim() : '';
+    let webhookSchool: WebhookSchool | undefined;
+    let appSecret: string | undefined;
+    if (schoolSlug) {
+        try {
+            const found = await resolveWebhookSchool(schoolSlug);
+            if (!found) return res.status(404).json({ message: 'School webhook configuration was not found' });
+            webhookSchool = found;
+            appSecret = found.settings.whatsappAppSecret;
+        } catch {
+            return res.status(500).json({ message: 'Could not load school webhook configuration' });
+        }
+    } else appSecret = process.env.WHATSAPP_APP_SECRET;
     if (!appSecret) return res.status(503).json({ message: 'Webhook signature verification is not configured' });
 
     if (!hasValidMetaSignature(req.rawBody, req.get('x-hub-signature-256'), appSecret)) {
@@ -91,7 +223,10 @@ router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
 
     const eventId = createHash('sha256').update(req.rawBody!).digest('hex');
     try {
-        await getMetaDb().collection<{
+        // Keep a school's signed callback payload in that school's own database.
+        // Only the shared platform callback belongs in the metadata database.
+        const eventDb = webhookSchool?.db || getMetaDb();
+        await eventDb.collection<{
             _id: string;
             object: string;
             entries: any[];
@@ -105,6 +240,7 @@ router.post('/whatsapp/callback', async (req: WebhookRequest, res) => {
             } },
             { upsert: true },
         );
+        await processMetaWebhookEntries(req.body.entry, webhookSchool);
         return res.sendStatus(200);
     } catch (error) {
         // Do not ACK a delivery that could not be stored; Meta can retry it.
@@ -119,8 +255,36 @@ function schoolIdOf(req: Request): string | null {
 }
 function requireSchool(req: Request, res: Response): string | null {
     const id = schoolIdOf(req);
-    if (!id) { res.status(401).json({ message: 'School authentication required' }); return null; }
+    if (!id || !req.tenantContext?.user) { res.status(401).json({ message: 'School authentication required' }); return null; }
     return id;
+}
+
+async function requireWhatsAppInboxAccess(req: Request, res: Response): Promise<boolean> {
+    const user = req.tenantContext?.user;
+    if (!user || !req.tenantDb) {
+        res.status(401).json({ message: 'School staff authentication required' });
+        return false;
+    }
+    const role = String(user.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+    if (['school admin', 'super admin', 'admin', 'principal'].includes(role)) return true;
+    if (!user.staffId) {
+        res.status(403).json({ message: 'Only authorized school staff can access WhatsApp conversations' });
+        return false;
+    }
+
+    try {
+        const id = ObjectId.isValid(String(user.staffId)) ? new ObjectId(String(user.staffId)) : String(user.staffId);
+        const staff = await req.tenantDb.collection('staff').findOne({ _id: id });
+        if (!staff) {
+            res.status(403).json({ message: 'Only authorized school staff can access WhatsApp conversations' });
+            return false;
+        }
+        const permissions = await resolveStaffPermissions(req.tenantDb, staff, { teacherFallback: false });
+        if (permissions.includes('*') || permissions.includes('communications.send')) return true;
+    } catch { /* fail closed below */ }
+
+    res.status(403).json({ message: 'WhatsApp inbox access requires communications permission' });
+    return false;
 }
 
 // ── Lightweight in-memory rate limiter for connection endpoints ───────────────
@@ -139,6 +303,7 @@ function rateLimit(max: number, windowMs: number) {
     };
 }
 const connLimiter = rateLimit(10, 60_000);   // 10 conn-attempts / school / minute
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ── Routes ───────────────────────────────────────────────────────────────────
 router.get('/whatsapp/status', async (req, res) => {
@@ -198,6 +363,83 @@ router.get('/whatsapp/info', async (req, res) => {
     const schoolId = requireSchool(req, res); if (!schoolId) return;
     try { res.json(await whatsAppManager.getInfo(schoolId)); }
     catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+// School-scoped WhatsApp Web style inbox. The tenant middleware binds every
+// request to this school's database before these queries run.
+router.get('/whatsapp/inbox', async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const q = String(req.query.q || '').trim();
+        const filter: any = {};
+        if (q) {
+            const digits = q.replace(/\D/g, '');
+            filter.$or = [
+                ...(digits ? [{ phone: { $regex: escapeRegex(digits) } }] : []),
+                { contactName: { $regex: escapeRegex(q), $options: 'i' } },
+            ];
+        }
+        const rows = await db.collection('whatsapp_conversations').find(filter).sort({ updatedAt: -1 }).limit(250).toArray();
+        res.json(rows.map((row: any) => ({
+            id: String(row._id), phone: row.phone || String(row._id), contactName: row.contactName || null,
+            lastMessage: row.lastMessage || '', lastMessageAt: row.lastMessageAt || row.updatedAt,
+            lastDirection: row.lastDirection || null, unreadCount: Number(row.unreadCount || 0),
+            accountProvider: row.accountProvider || null,
+        })));
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+router.get('/whatsapp/inbox/:phone/messages', async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
+        await db.collection('whatsapp_conversations').updateOne({ _id: phone }, { $set: { unreadCount: 0 } });
+        await db.collection('whatsapp_messages').updateMany({ conversationId: phone, direction: 'inbound', readAt: { $exists: false } }, { $set: { readAt: new Date() } });
+        const limit = Math.max(1, Math.min(250, Number(req.query.limit) || 150));
+        const rows = await db.collection('whatsapp_messages').find({ conversationId: phone }).sort({ timestamp: -1 }).limit(limit).toArray();
+        res.json(rows.reverse().map((row: any) => ({
+            id: String(row._id), messageId: row.messageId || String(row._id), phone: row.phone,
+            text: row.text || '', direction: row.direction, status: row.status || 'sent',
+            messageType: row.messageType || 'text', error: row.error || null,
+            accountProvider: row.accountProvider || null, accountId: row.accountId || null,
+            timestamp: row.timestamp || row.createdAt,
+        })));
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        const text = String(req.body?.message || '').trim();
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
+        if (!text) return res.status(400).json({ message: 'Message is required' });
+        if (text.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters' });
+        const conversation = await db.collection('whatsapp_conversations').findOne({ _id: phone });
+        if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
+        const actor = req.tenantContext?.user;
+        const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
+            to: [phone], message: text, schoolId,
+            createdBy: actor?.staffId || undefined,
+            audience: 'whatsapp_inbox_reply',
+            preferredProvider: conversation.accountProvider || undefined,
+            preferredAccountId: conversation.accountId || conversation.accountPhoneId || undefined,
+        });
+        const sent = results.filter(result => result.status === 'sent').length;
+        const failed = results.filter(result => result.status !== 'sent').length;
+        if (!sent) return res.status(502).json({ message: results.find(result => result.error)?.error || 'WhatsApp reply failed', sent, failed });
+        res.json({ ok: true, sent, failed });
+    } catch (e: any) { res.status(400).json({ message: e.message }); }
 });
 
 router.post('/whatsapp/send', rateLimit(60, 60_000), async (req, res) => {

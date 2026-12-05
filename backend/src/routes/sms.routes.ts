@@ -155,9 +155,15 @@ router.post('/communications/sms/approvals/:id/approve', enforceCrud('communicat
         if (!row) return res.status(404).json({ message: 'Not found' });
         if (row.status !== 'pending') return res.status(400).json({ message: `Already ${row.status}` });
         const actor = (req as any).tenantContext?.user;
-        const result: any = await queueSms(db, schoolId(req), row.numbers, row.message, {
-            audience: row.audience || undefined, createdBy: row.requestedBy?.staffId || undefined, scheduledAt: row.scheduledAt || null,
-        });
+        let result: any;
+        if (row.channel === 'whatsapp') {
+            const { sendWhatsApp } = await import('../services/communications.service');
+            result = await sendWhatsApp(db, { to: row.numbers, message: row.message, schoolId: schoolId(req) });
+        } else {
+            result = await queueSms(db, schoolId(req), row.numbers, row.message, {
+                audience: row.audience || undefined, createdBy: row.requestedBy?.staffId || undefined, scheduledAt: row.scheduledAt || null,
+            });
+        }
         await db.collection('sms_approvals').updateOne({ _id: row._id }, { $set: { status: 'approved', decidedAt: new Date(), decidedBy: actor?.name || 'Admin' } });
         res.json({ message: 'Approved and sent', result });
     } catch (e: any) { res.status(500).json({ message: e.message }); }

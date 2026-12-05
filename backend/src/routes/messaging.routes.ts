@@ -143,8 +143,10 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
 
         const now = new Date();
         const sendSms = req.body?.sendSms !== false;   // also send an SMS by default
+        const sendWhatsapp = req.body?.sendWhatsapp === true;
         const docs = [];
         const smsTargets: Array<{ phone: string; text: string }> = [];
+        const whatsappTargets: Array<{ phone: string; text: string }> = [];
 
         // School name to brand SMS.
         let schoolName = (req as any).tenantContext?.tenantName || '';
@@ -171,7 +173,7 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
             });
             if (attachment && emailMode !== 'none') emailJobs.push({ student: s, link });
             // Build an SMS per parent.
-            if (sendSms) {
+            if (sendSms || sendWhatsapp) {
                 const phone = s.parentPhone || s.guardianPhone || s.fatherPhone || s.motherPhone || s.phone || '';
                 if (phone) {
                     const childName = s.studentName || s.name || 'Your child';
@@ -181,7 +183,8 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
                         const yo = attachment.yearly.termOverall as (number | null)[];
                         text = `${childName} — ${yearKey} annual report: Term 1 ${yo[0] ?? '-'}%, Term 2 ${yo[1] ?? '-'}%, Term 3 ${yo[2] ?? '-'}%. Year average ${attachment.yearly.yearAvg ?? '-'}% (${attachment.yearly.yearGrade}).${link ? ` View online: ${link}` : ''}`;
                     } else if (attachment) text = `${childName} — ${attachment.examTitle}: ${attachment.subjects.map((x: any) => `${x.name} ${x.marks}/${x.outOf}`).join(', ')}. Mean ${attachment.meanPct}%.${link ? ` View online: ${link}` : ''}`;
-                    smsTargets.push({ phone, text });
+                    if (sendSms) smsTargets.push({ phone, text });
+                    if (sendWhatsapp) whatsappTargets.push({ phone, text });
                 }
             }
         }
@@ -196,6 +199,28 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
             for (const t of smsTargets) {
                 const r: any = await queueSms(database, schoolId, [t.phone], brandMessage(schoolName, t.text), { audience: 'parent_message' });
                 if (r.provider === 'device' || r.sent) smsSent++;
+            }
+        }
+
+        // Keep the same learner-specific result details and online links on WhatsApp.
+        let whatsappSent = 0, whatsappFailed = 0, whatsappError = '';
+        if (sendWhatsapp && whatsappTargets.length) {
+            const { sendWhatsApp } = await import('../services/communications.service');
+            const schoolId = String((req as any).tenantContext?.tenantId || 'default');
+            for (let i = 0; i < whatsappTargets.length; i += 5) {
+                const outcomes = await Promise.all(whatsappTargets.slice(i, i + 5).map(async t => {
+                    try {
+                        const results: any[] = await sendWhatsApp(database, { to: [t.phone], message: schoolName ? `${schoolName}: ${t.text}` : t.text, schoolId });
+                        return { results };
+                    } catch (e: any) { return { error: e.message }; }
+                }));
+                for (const outcome of outcomes) {
+                    if ('results' in outcome && outcome.results.some(r => r.status === 'sent')) whatsappSent++;
+                    else {
+                        whatsappFailed++;
+                        whatsappError = whatsappError || ('error' in outcome ? outcome.error : outcome.results.find((r: any) => r.error)?.error) || 'WhatsApp message was not sent';
+                    }
+                }
             }
         }
 
@@ -276,7 +301,7 @@ router.post('/messaging/compose', async (req: Request, res: Response) => {
             await Promise.all(Array.from({ length: Math.min(emailMode === 'pdf' ? 6 : 10, emailJobs.length) }, async () => { while (cursor < emailJobs.length) await job(emailJobs[cursor++]); }));
             if (pdfSvc) await pdfSvc.closeReportBrowser().catch(() => {});
         }
-        res.json({ ok: true, sent: docs.length, smsSent, emailSent, emailFailed, emailSkipped, emailError: emailError || undefined });
+        res.json({ ok: true, sent: docs.length, smsSent, whatsappSent, whatsappFailed, whatsappError: whatsappError || undefined, emailSent, emailFailed, emailSkipped, emailError: emailError || undefined });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 

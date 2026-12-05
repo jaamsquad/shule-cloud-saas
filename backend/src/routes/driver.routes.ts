@@ -361,11 +361,11 @@ router.post('/driver/students/drop', authed(async (req, res, me) => {
     res.json({ ok: true, notified });
 }));
 
-// POST /driver/students/message  { studentId, message } — driver sends an SMS to
-// a student's parent. Branded, sent via the school gateway, and logged (sms_jobs
-// + sms_logs) so the admin can see it. Only for students on the driver's route.
+// POST /driver/students/message  { studentId, message, channel? } — driver sends
+// a message to a student's parent. Only for students on the driver's route.
 router.post('/driver/students/message', authed(async (req, res, me) => {
     const { studentId, message } = req.body || {};
+    const channel = req.body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
     if (!studentId || !String(message || '').trim()) return res.status(400).json({ message: 'studentId and message are required' });
     const database = db(req);
     const student: any = await database.collection('students').findOne({ _id: oid(studentId) as ObjectId }).catch(() => null);
@@ -378,7 +378,7 @@ router.post('/driver/students/message', authed(async (req, res, me) => {
     if (zoneNames.length > 0 && studentZone && !zoneNames.includes(studentZone)) {
         return res.status(403).json({ message: 'This student is not on your route.' });
     }
-    const phone = student.parentPhone || student.fatherPhone || student.motherPhone || student.phone || '';
+    const phone = student.parentPhone || student.fatherPhone || student.motherPhone || student.guardianPhone || student.phone || '';
     if (!phone) return res.status(400).json({ message: 'No parent phone on file for this student.' });
 
     const tenant: any = (req as any).tenantContext;
@@ -387,18 +387,25 @@ router.post('/driver/students/message', authed(async (req, res, me) => {
         const p: any = await database.collection('school_profile').findOne({}).catch(() => null) || await database.collection('tenant_profile').findOne({}).catch(() => null);
         schoolName = p?.name || '';
     }
+    const text = String(message).trim();
+    if (channel === 'whatsapp') {
+        const { sendWhatsApp } = await import('../services/communications.service');
+        const results = await sendWhatsApp(database, { to: [phone], message: schoolName ? `${schoolName}: ${text}` : text, schoolId: tenant?.tenantId });
+        const sent = results.some(r => r.status === 'sent');
+        if (!sent) return res.status(502).json({ message: results.find(r => r.error)?.error || 'WhatsApp message failed.', results });
+        return res.json({ ok: true, channel, message: 'WhatsApp message sent to parent', results });
+    }
     const { brandMessage } = await import('../services/talksasa.service');
     const { queueSms } = await import('../services/smsGateway.service');
-    const branded = brandMessage(schoolName, String(message).trim());
+    const branded = brandMessage(schoolName, text);
     const result = await queueSms(database, String(tenant?.tenantId || ''), [phone], branded, {
         audience: `driver:${me.name}`, createdBy: me.id,
     });
-    // Mirror to sms_logs so it shows in the admin transport/SMS history too.
     await database.collection('sms_logs').insertOne({
-        to: phone, message: branded, status: 'Sent', purpose: 'driver-parent',
+        to: phone, message: branded, status: result.provider === 'device' ? 'Queued' : (result.sent ? 'Sent' : 'Failed'), purpose: 'driver-parent',
         studentId: String(studentId), driverName: me.name, createdAt: new Date(),
     }).catch(() => {});
-    res.json({ ok: true, message: 'Message sent to parent', ...result });
+    res.json({ ok: true, channel, message: 'SMS sent to parent', ...result });
 }));
 
 // POST /driver/students/scan  { code } — resolve a scanned QR/adm number.

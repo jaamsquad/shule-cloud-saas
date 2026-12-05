@@ -415,6 +415,7 @@ export const navItems: NavItem[] = [
       { label: "SMS Credits", path: "/communications/sms-credits" },
       { label: "Email Broadcast", path: "/communications/email" },
       { label: "WhatsApp Broadcast", path: "/communications/whatsapp" },
+      { label: "WhatsApp Inbox", path: "/communications/whatsapp-inbox" },
       { label: "WhatsApp Integration", path: "/communications/whatsapp-integration" },
       // { label: "Report Notifications", path: "/communications/notifications" },
       // { label: "Communication Settings", path: "/communications/preferences" },

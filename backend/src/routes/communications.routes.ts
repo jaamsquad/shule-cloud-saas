@@ -3,6 +3,8 @@ import {
     sendEmail, sendWhatsApp, resolveEmails, resolvePhones, getCommSettings, resolveWhatsAppSender, dbFromReq, schoolIdFromReq,
 } from '../services/communications.service';
 import { buildResultMessages, listResultSources } from '../services/smsGateway.service';
+import { getSmsPolicy, canComposeSms, queueForApproval } from '../lib/smsPolicy';
+import { isAdminRole } from '../lib/examWindow';
 
 const router = Router();
 
@@ -58,13 +60,28 @@ router.get('/communications/email/logs', async (req, res) => {
 router.post('/communications/whatsapp/send', async (req, res) => {
     try {
         const db = dbFromReq(req);
-        const { to, audience, message } = req.body || {};
+        const { to, audience, audiences, message, scheduledAt } = req.body || {};
         if (!message) return res.status(400).json({ message: 'Message is required' });
+        if (scheduledAt) return res.status(400).json({ message: 'WhatsApp broadcasts send immediately; clear the scheduled time or use SMS.' });
 
         let recipients: string[] = Array.isArray(to) ? to : [];
-        if (audience) recipients = [...recipients, ...await resolvePhones(db, audience)];
+        const audienceList: string[] = Array.isArray(audiences) ? audiences : audience ? [audience] : [];
+        const validAudiences = audienceList.filter((a: string) => ['students', 'parents', 'staff', 'teachers'].includes(a));
+        for (const target of validAudiences) recipients = [...recipients, ...await resolvePhones(db, target as 'students' | 'parents' | 'staff' | 'teachers')];
         recipients = Array.from(new Set(recipients.filter(Boolean)));
         if (recipients.length === 0) return res.status(400).json({ message: 'No recipients with phone numbers were found' });
+
+        const actor = req.tenantContext?.user || null;
+        const policy = await getSmsPolicy(db);
+        if (!canComposeSms(policy, actor)) return res.status(403).json({ message: 'You are not allowed to send messages. Ask your admin to grant access under Communication settings.' });
+        if (policy.approvalRequired && !(actor && isAdminRole(actor.role))) {
+            const pending = await queueForApproval(db, {
+                channel: 'whatsapp', message, numbers: recipients, audience: validAudiences.join(',') || null,
+                scheduledAt: null,
+                requestedBy: { staffId: actor?.staffId || null, name: actor?.name || 'Staff', role: actor?.role || '' },
+            });
+            return res.json({ pendingApproval: true, id: pending.id, message: 'Submitted for admin approval before sending.' });
+        }
 
         const results = await sendWhatsApp(db, { to: recipients, message, schoolId: schoolIdFromReq(req) });
         res.json(summarize(results));
@@ -146,16 +163,20 @@ router.get('/communications/whatsapp/result-sources', async (req, res) => {
 router.post('/communications/whatsapp/send-results', async (req, res) => {
     try {
         const db = dbFromReq(req);
-        const { type, id } = req.body || {};
+        const { type, id, classId, streamId, className, streamName } = req.body || {};
         if (!type || !id) return res.status(400).json({ message: 'Choose a result source' });
-        const messages = await buildResultMessages(db, type, id);
+        if (!['exam', 'classTest', 'cbc'].includes(type)) return res.status(400).json({ message: 'Choose a supported result type' });
+        const messages = await buildResultMessages(db, type, id, { classId, streamId, className, streamName });
         if (messages.length === 0) return res.status(409).json({ message: 'No results found, or students have no parent phone numbers.' });
 
-        // Group identical-by-recipient sends; WhatsApp is per-number with its own body.
+        // Messages are personalized per learner. Keep concurrency modest so a large
+        // school broadcast does not overwhelm its configured WhatsApp sender.
         const results: any[] = [];
-        for (const m of messages) {
-            const r = await sendWhatsApp(db, { to: [m.phone], message: m.text, schoolId: schoolIdFromReq(req) });
-            results.push(...r);
+        for (let i = 0; i < messages.length; i += 5) {
+            const batch = await Promise.all(messages.slice(i, i + 5).map(m =>
+                sendWhatsApp(db, { to: [m.phone], message: m.text, schoolId: schoolIdFromReq(req) }).catch((e: any) => [{ to: m.phone, status: 'failed', error: e.message }]),
+            ));
+            batch.forEach(r => results.push(...r));
         }
         res.json({ recipients: messages.length, ...summarize(results) });
     } catch (e: any) { res.status(400).json({ message: e.message }); }
@@ -186,7 +207,7 @@ router.get('/communications/status', async (req, res) => {
     try {
         const db = dbFromReq(req);
         const s = await getCommSettings(db);
-        const audiences: ('all' | 'students' | 'parents' | 'staff')[] = ['all', 'students', 'parents', 'staff'];
+        const audiences: ('all' | 'students' | 'parents' | 'staff' | 'teachers')[] = ['all', 'students', 'parents', 'staff', 'teachers'];
         const emailCounts: Record<string, number> = {};
         const phoneCounts: Record<string, number> = {};
         for (const a of audiences) {

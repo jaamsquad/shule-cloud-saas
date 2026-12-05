@@ -12,6 +12,7 @@ import { ContactPicker, type Contact } from "./ContactPicker";
 import TemplatePicker, { openPlaceholders } from "@/components/comm/TemplatePicker";
 
 const MAX_CHARS = 160;
+const MAX_WHATSAPP_CHARS = 4096;
 
 // Each group maps to an audience key the backend's resolvePhones understands
 // (students | parents | staff). Class-specific resolves numbers client-side.
@@ -19,11 +20,12 @@ const RECIPIENT_GROUPS = [
     { key: "all_students", audience: "students", label: "All Students" },
     { key: "all_parents", audience: "parents", label: "All Parents / Guardians" },
     { key: "all_staff", audience: "staff", label: "All Staff" },
-    { key: "all_teachers", audience: "staff", label: "All Teachers" },
+    { key: "all_teachers", audience: "teachers", label: "All Teachers" },
     { key: "class_specific", audience: "", label: "Specific Class" },
 ];
 
 export default function BulkSMS() {
+    const [channel, setChannel] = useState<"sms" | "whatsapp">("sms");
     const [message, setMessage] = useState("");
     const [recipientMode, setRecipientMode] = useState<"groups" | "person">("groups");
     const [person, setPerson] = useState<Contact | null>(null);
@@ -35,14 +37,18 @@ export default function BulkSMS() {
 
     const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: async () => { const r = await api.get("/classes"); return Array.isArray(r.data) ? r.data : []; } });
     const { data: students = [] } = useQuery({ queryKey: ["students"], queryFn: async () => { const r = await api.get("/students"); return Array.isArray(r.data) ? r.data : []; } });
-    const { data: logData, refetch } = useQuery({ queryKey: ["sms_jobs"], queryFn: sms.logs, refetchInterval: tab === "history" ? 5000 : false });
-    const logs = logData?.jobs || [];
+    const { data: logData, refetch } = useQuery({
+        queryKey: ["broadcast_history", channel],
+        queryFn: async () => channel === "sms" ? sms.logs() : (await api.get("/communications/whatsapp/logs")).data,
+        refetchInterval: tab === "history" ? 5000 : false,
+    });
+    const logs = channel === "sms" ? (logData?.jobs || []) : (Array.isArray(logData) ? logData : []);
 
     const toggleGroup = (key: string) => setSelectedGroups(prev => prev.includes(key) ? prev.filter(g => g !== key) : [...prev, key]);
 
     const classNumbers = () => students
         .filter((s: any) => s.studentClass === selectedClass || s.classId === selectedClass || s.currentClass === selectedClass)
-        .flatMap((s: any) => [s.parentPhone, s.fatherPhone, s.motherPhone, s.phone].filter(Boolean));
+        .flatMap((s: any) => [s.parentPhone, s.fatherPhone, s.motherPhone, s.guardianPhone, s.phone].filter(Boolean));
 
     const estimateRecipients = () => {
         let count = 0;
@@ -54,6 +60,7 @@ export default function BulkSMS() {
 
     const handleSend = async () => {
         if (!message.trim()) { toast.error("Message is required"); return; }
+        if (channel === "sms" && message.length > MAX_CHARS) { toast.error(`SMS broadcasts are limited to ${MAX_CHARS} characters here. Shorten the message or use WhatsApp.`); return; }
         if (recipientMode === "person" && !person?.phone) { toast.error("Pick a person with a phone number"); return; }
         if (recipientMode === "groups" && selectedGroups.length === 0) { toast.error("Select at least one recipient group"); return; }
         setIsSending(true);
@@ -64,13 +71,17 @@ export default function BulkSMS() {
             const to = recipientMode === "person"
                 ? [person!.phone!]
                 : (selectedGroups.includes("class_specific") ? classNumbers() : []);
-            const res = await sms.send({ message: message.trim(), audiences, to, scheduledAt: scheduledAt || null });
+            const res = channel === "sms"
+                ? await sms.send({ message: message.trim(), audiences, to, scheduledAt: scheduledAt || null })
+                : (await api.post("/communications/whatsapp/send", { message: message.trim(), audiences, to })).data;
             if (res.pendingApproval) {
                 toast.success(res.message || "Submitted for admin approval before sending.");
+            } else if (channel === "whatsapp") {
+                toast[res.failed && !res.sent ? "error" : "success"](`WhatsApp: ${res.sent || 0} sent, ${res.failed || 0} failed`);
             } else if (res.provider === "device") {
                 toast.success(scheduledAt ? `Scheduled ${res.queued} message(s)` : `Queued ${res.queued} message(s) to your connected phone${res.onlineDevices === 0 ? " — no phone is online yet" : ""}`);
             } else {
-                toast.success(`API gateway: ${res.sent || 0} sent, ${res.failed || 0} failed`);
+                toast.success(`SMS gateway: ${res.sent || 0} sent, ${res.failed || 0} failed`);
             }
             refetch();
             setMessage("");
@@ -87,14 +98,14 @@ export default function BulkSMS() {
             <div className="bg-white border-b border-gray-100 px-6 py-4 flex items-center shadow-sm sticky top-0 z-10">
                 <div className="flex items-center gap-2 text-sm">
                     <span className="font-semibold text-gray-500">Communications</span><span className="text-gray-300">/</span>
-                    <span className="font-semibold text-[#5C67F2]">Bulk SMS</span>
+                    <span className="font-semibold text-[#5C67F2]">Bulk SMS &amp; WhatsApp</span>
                 </div>
             </div>
 
             <div className="flex-1 max-w-5xl mx-auto w-full px-6 pt-8">
                 <div className="mb-6">
-                    <h1 className="text-2xl font-bold text-slate-900">Bulk SMS</h1>
-                    <p className="text-slate-400 text-sm mt-1">Send SMS messages to students, parents, and staff.</p>
+                    <h1 className="text-2xl font-bold text-slate-900">Bulk Messaging</h1>
+                    <p className="text-slate-400 text-sm mt-1">Send SMS or WhatsApp broadcasts to students, parents, and staff.</p>
                 </div>
 
                 <div className="flex gap-2 mb-6 flex-wrap">
@@ -127,7 +138,7 @@ export default function BulkSMS() {
                             </div>
 
                             {recipientMode === "person" ? (
-                                <ContactPicker channel="sms" value={person} onChange={setPerson} />
+                                <ContactPicker channel={channel} value={person} onChange={setPerson} />
                             ) : (
                             <>
                             <div className="space-y-2">
@@ -158,36 +169,45 @@ export default function BulkSMS() {
                         {/* Compose */}
                         <div className="lg:col-span-2 space-y-4">
                             <div className="bg-white rounded-xl border border-slate-200 p-6">
-                                <label className="block text-sm font-semibold text-slate-800 mb-2">Message</label>
-                                <textarea value={message} onChange={e => setMessage(e.target.value.slice(0, MAX_CHARS))} rows={6} placeholder="Type your SMS message here…"
+                                <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+                                    <label className="text-sm font-semibold text-slate-800">Send using</label>
+                                    <div className="flex gap-1 bg-slate-100 rounded-lg p-1">
+                                        {([['sms', 'SMS'], ['whatsapp', 'WhatsApp']] as const).map(([value, label]) => (
+                                            <button key={value} type="button" onClick={() => { setChannel(value); if (value === 'whatsapp') setScheduledAt(''); }}
+                                                className={`px-4 py-2 rounded-md text-xs font-black ${channel === value ? value === 'whatsapp' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}`}>{label}</button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <label className="block text-sm font-semibold text-slate-800 mb-2">{channel === "sms" ? "SMS message" : "WhatsApp message"}</label>
+                                <textarea value={message} onChange={e => setMessage(e.target.value.slice(0, channel === "sms" ? MAX_CHARS : MAX_WHATSAPP_CHARS))} rows={6} placeholder={channel === "sms" ? "Type your SMS message here…" : "Type your WhatsApp message here…"}
                                     className="w-full px-3.5 py-3 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#5C67F2] text-sm text-slate-700 resize-none" />
                                 <div className="flex justify-between mt-2 text-xs text-slate-400">
-                                    <span className={message.length > MAX_CHARS * 0.9 ? "text-rose-500 font-semibold" : ""}>{message.length}/{MAX_CHARS} characters</span>
-                                    <span>{Math.ceil(message.length / MAX_CHARS) || 1} SMS</span>
+                                    <span className={channel === "sms" && message.length > MAX_CHARS * 0.9 ? "text-rose-500 font-semibold" : ""}>{message.length}/{channel === "sms" ? MAX_CHARS : MAX_WHATSAPP_CHARS} characters</span>
+                                    {channel === "sms" && <span>{Math.ceil(message.length / MAX_CHARS) || 1} SMS</span>}
                                 </div>
 
                                 <div className="mt-4 pt-4 border-t border-slate-100">
                                     <div className="flex items-center justify-between gap-2">
                                         <p className="text-xs font-semibold text-slate-500">Saved templates</p>
-                                        <TemplatePicker channel="sms" align="right" onPick={t => setMessage(t.body.slice(0, MAX_CHARS))} />
+                                    <TemplatePicker channel="sms" align="right" onPick={t => setMessage(t.body.slice(0, channel === "sms" ? MAX_CHARS : MAX_WHATSAPP_CHARS))} />
                                     </div>
                                     {openPlaceholders(message).length > 0 && (
-                                        <p className="mt-2 text-xs text-amber-600 font-semibold">Replace {openPlaceholders(message).join(", ")} before sending — Bulk SMS sends the same text to everyone.</p>
+                                        <p className="mt-2 text-xs text-amber-600 font-semibold">Replace {openPlaceholders(message).join(", ")} before sending — this broadcast sends the same text to everyone.</p>
                                     )}
                                 </div>
                             </div>
 
-                            <div className="bg-white rounded-xl border border-slate-200 p-6">
+                            {channel === "sms" ? <div className="bg-white rounded-xl border border-slate-200 p-6">
                                 <label className="block text-sm font-semibold text-slate-800 mb-2">Schedule <span className="font-normal text-slate-400">(optional)</span></label>
                                 <input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} className="w-full h-10 px-3 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-[#5C67F2]" />
-                                <p className="text-xs text-slate-400 mt-1.5">Leave empty to send now. Scheduled messages are released automatically when due.</p>
-                            </div>
+                                <p className="text-xs text-slate-400 mt-1.5">Leave empty to send now. Scheduled SMS is released automatically when due.</p>
+                            </div> : <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-4 text-xs font-semibold text-emerald-800">WhatsApp broadcasts send immediately. For delivery, this school needs a WhatsApp connection or the shared admin account enabled.</div>}
 
                             <button onClick={handleSend} disabled={isSending || !message.trim() || (recipientMode === "groups" ? selectedGroups.length === 0 : !person?.phone)}
                                 className="w-full h-12 bg-[#5C67F2] hover:bg-indigo-600 disabled:opacity-40 text-white font-semibold text-sm rounded-lg transition-colors">
                                 {isSending ? "Sending…" : recipientMode === "person"
-                                    ? `${scheduledAt ? "Schedule" : "Send"} to ${person?.name || "1 person"}`
-                                    : `${scheduledAt ? "Schedule" : "Send"} to ~${estimateRecipients()} recipients`}
+                                    ? `${channel === "sms" && scheduledAt ? "Schedule" : "Send"} ${channel === "whatsapp" ? "WhatsApp" : "SMS"} to ${person?.name || "1 person"}`
+                                    : `${channel === "sms" && scheduledAt ? "Schedule" : "Send"} ${channel === "whatsapp" ? "WhatsApp" : "SMS"} to ~${estimateRecipients()} recipients`}
                             </button>
                         </div>
                     </div>
@@ -196,11 +216,11 @@ export default function BulkSMS() {
                 {tab === "history" && (
                     <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-sm p-6">
                         <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">SMS History</h3>
+                            <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">{channel === "sms" ? "SMS" : "WhatsApp"} History</h3>
                             <button onClick={() => refetch()} className="p-2 bg-slate-50 rounded-xl hover:bg-slate-100"><RefreshCw className="w-4 h-4 text-slate-500" /></button>
                         </div>
                         {logs.length === 0 ? (
-                            <p className="text-center text-slate-300 text-xs font-bold uppercase py-12">No SMS sent yet</p>
+                            <p className="text-center text-slate-300 text-xs font-bold uppercase py-12">No {channel === "sms" ? "SMS" : "WhatsApp"} messages sent yet</p>
                         ) : (
                             <div className="space-y-2">
                                 {logs.map((log: any) => {
@@ -211,7 +231,7 @@ export default function BulkSMS() {
                                                 <div className="flex-1 min-w-0">
                                                     <p className="text-xs font-bold text-slate-700 truncate">{log.message}</p>
                                                     <div className="flex items-center gap-3 mt-2 text-[9px] text-slate-400 font-bold uppercase flex-wrap">
-                                                        <span>{log.phone}</span>
+                                                    <span>{log.phone || log.to}</span>
                                                         {log.audience && <span>{log.audience}</span>}
                                                         <span>{new Date(log.scheduledAt || log.createdAt).toLocaleString("en-GB")}</span>
                                                         {log.error && <span className="text-rose-400 normal-case">{log.error}</span>}

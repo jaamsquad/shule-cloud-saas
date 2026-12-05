@@ -19,6 +19,7 @@ import { Boom } from '@hapi/boom';
 import { getMetaDb, getTenantDb, subdomainToDbName } from '../../lib/mongodb';
 import { useMongoAuthState, MongoAuthState } from './mongoAuthStore';
 import { logEvent, makeSilentLogger } from './logger';
+import { recordPlatformWhatsAppMessage, recordWhatsAppMessage } from './inbox.service';
 
 // makeWASocket is the DEFAULT export; the rest are NAMED exports.
 const makeWASocket = (baileys as any).default || (baileys as any).makeWASocket;
@@ -240,7 +241,10 @@ class WhatsAppSessionManager extends EventEmitter {
                 for (const msg of m.messages || []) {
                     const fromMe = msg?.key?.fromMe;
                     const remoteJid: string = msg?.key?.remoteJid || '';
-                    const text = msg?.message?.conversation || msg?.message?.extendedTextMessage?.text || '';
+                    if (!remoteJid || remoteJid.endsWith('@g.us')) continue;
+                    const content = msg?.message || {};
+                    const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || '';
+                    const messageType = Object.keys(content)[0]?.replace(/Message$/, '') || 'text';
 
                     // A message we received but couldn't decrypt arrives with no
                     // `message` body. Count these — a burst means corrupted Signal
@@ -253,6 +257,22 @@ class WhatsAppSessionManager extends EventEmitter {
                     // WhatsApp is send-only; we still surface inbound events (for
                     // the dashboard) but do NOT auto-reply to them.
                     this.emitTo(schoolId, fromMe ? 'message_sent' : 'message_received', { id: msg?.key?.id, from: remoteJid, text });
+                    const inboxMessage = {
+                        messageId: msg?.key?.id,
+                        phone: remoteJid,
+                        text: text || `[${messageType} message]`,
+                        direction: fromMe ? 'outbound' : 'inbound',
+                        status: fromMe ? 'sent' : 'received',
+                        messageType,
+                        contactName: msg?.pushName || null,
+                        timestamp: msg?.messageTimestamp == null ? undefined : Number(msg.messageTimestamp),
+                        accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr',
+                        accountId: schoolId,
+                    } as const;
+                    recordWhatsAppMessage(session.db, inboxMessage).catch(() => {});
+                    if (schoolId === 'platform' && !fromMe) {
+                        recordPlatformWhatsAppMessage(inboxMessage).catch(() => {});
+                    }
                     session.lastSeen = new Date();
                     if (text) session.decryptFails = 0;   // a readable message → keys are healthy
                 }
@@ -415,6 +435,10 @@ class WhatsAppSessionManager extends EventEmitter {
         const jid = toPhone.includes('@') ? toPhone : `${toPhone.replace(/[^\d]/g, '')}@s.whatsapp.net`;
         const sent = await s.sock.sendMessage(jid, { text });
         this.emitTo(schoolId, 'message_sent', { to: jid, text });
+        recordWhatsAppMessage(s.db, {
+            messageId: sent?.key?.id, phone: jid, text, direction: 'outbound', status: 'sent',
+            accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr', accountId: schoolId,
+        }).catch(() => {});
         return { id: sent?.key?.id };
     }
 

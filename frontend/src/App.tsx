@@ -187,6 +187,7 @@ import ChannelComposer from "./pages/tenant/modules/communications/ChannelCompos
 import Meetings from "./pages/tenant/modules/communications/Meetings";
 import MessageTemplates from "./pages/tenant/modules/communications/MessageTemplates";
 import WhatsAppIntegration from "./pages/tenant/modules/communications/WhatsAppIntegration";
+import WhatsAppInbox from "./pages/tenant/modules/communications/WhatsAppInbox";
 import ReportNotificationSettings from "./pages/tenant/modules/communications/ReportNotificationSettings";
 import CommunicationPreferences from "./pages/tenant/modules/communications/CommunicationPreferences";
 import IntegrationsPage from "./pages/tenant/modules/integrations/IntegrationsPage";
@@ -848,6 +849,7 @@ const App = () => {
               <Route path="/communications/parent-messages" element={<ParentMessaging />} />
               <Route path="/communications/email" element={<ChannelComposer channel="email" />} />
               <Route path="/communications/whatsapp" element={<ChannelComposer channel="whatsapp" />} />
+              <Route path="/communications/whatsapp-inbox" element={<WhatsAppInbox />} />
               <Route path="/communications/notifications" element={<ReportNotificationSettings />} />
               <Route path="/communications/preferences" element={<CommunicationPreferences />} />
               <Route path="/communications/settings" element={<Navigate to="/integrations" replace />} />

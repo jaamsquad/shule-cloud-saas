@@ -152,15 +152,17 @@ export default function CalendarPage({ apiClient }: CalendarPageProps) {
   const [wishOpen, setWishOpen] = useState(false);
   const [wishAudience, setWishAudience] = useState<"parents" | "staff" | "both">("both");
   const [wishMessage, setWishMessage] = useState("");
+  const [wishChannel, setWishChannel] = useState<"sms" | "whatsapp">("sms");
   const openWish = () => {
     const occ = occasions.find((o: any) => o.template?.key === detail?.greetingKey);
     setWishMessage(occ?.template?.message || detail?.description || "");
     setWishAudience("both");
+    setWishChannel("sms");
     setWishOpen(true);
   };
   const wishMut = useMutation({
-    mutationFn: () => client.post("/calendar/occasions/send", { key: detail?.greetingKey, audience: wishAudience, message: wishMessage }),
-    onSuccess: (r: any) => { toast.success(r?.data?.message || "Sent"); setWishOpen(false); },
+    mutationFn: () => client.post("/calendar/occasions/send", { key: detail?.greetingKey, audience: wishAudience, message: wishMessage, channel: wishChannel }),
+    onSuccess: (r: any) => { (r?.data?.failed ? toast.warning : toast.success)(r?.data?.message || "Sent"); setWishOpen(false); },
     onError: (e: any) => toast.error(e.response?.data?.message || "Could not send this wish"),
   });
 
@@ -308,7 +310,7 @@ export default function CalendarPage({ apiClient }: CalendarPageProps) {
               {detail.approxDate && detail.description && <p className="text-[11px] text-slate-400 italic">{detail.description}</p>}
               <p className="text-[10px] text-slate-400 uppercase tracking-wide pt-1">Source: {detail.source === "google" ? "Your Google Calendar" : detail.source === "public_holiday" ? "Public holiday registry" : detail.source === "religious" ? "Religious observance registry" : detail.source === "international" ? "International observance registry" : "ShuleCloud School"}</p>
               {detail.greetingKey && !wishOpen && (
-                <button onClick={openWish} className="w-full h-10 rounded-xl bg-fuchsia-50 text-fuchsia-600 text-xs font-black uppercase flex items-center justify-center gap-2 hover:bg-fuchsia-100"><PartyPopper className="w-4 h-4" /> Send a wish by SMS</button>
+              <button onClick={openWish} className="w-full h-10 rounded-xl bg-fuchsia-50 text-fuchsia-600 text-xs font-black uppercase flex items-center justify-center gap-2 hover:bg-fuchsia-100"><PartyPopper className="w-4 h-4" /> Send a wish</button>
               )}
               {wishOpen && (
                 <div className="space-y-2.5 border-t border-slate-100 pt-3">
@@ -317,6 +319,7 @@ export default function CalendarPage({ apiClient }: CalendarPageProps) {
                       <button key={v} onClick={() => setWishAudience(v)} className={`flex-1 h-8 rounded-lg text-[11px] font-black uppercase transition-colors ${wishAudience === v ? "bg-white text-fuchsia-600 shadow-sm" : "text-slate-500"}`}>{label}</button>
                     ))}
                   </div>
+                  <div className="flex gap-2">{([['sms', 'SMS'], ['whatsapp', 'WhatsApp']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setWishChannel(value)} className={`flex-1 h-8 rounded-lg border text-[11px] font-black uppercase ${wishChannel === value ? "bg-fuchsia-500 text-white border-fuchsia-500" : "bg-white text-slate-500 border-slate-200"}`}>{label}</button>)}</div>
                   <textarea value={wishMessage} onChange={e => setWishMessage(e.target.value)} rows={3} className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-fuchsia-300" />
                   <div className="flex justify-end gap-2">
                     <button onClick={() => setWishOpen(false)} className="h-9 px-3 rounded-xl text-xs font-bold text-slate-400">Cancel</button>

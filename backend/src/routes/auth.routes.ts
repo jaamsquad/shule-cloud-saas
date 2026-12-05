@@ -1990,11 +1990,12 @@ router.get('/staff-portal/message-parents/students', authed(async (req, res, db,
     res.json({ classes: out });
 }));
 
-// Send an SMS to the parents of selected students (or a whole class) the teacher
+// Send SMS or WhatsApp to the parents of selected students (or a whole class) the teacher
 // teaches. Branded with the school name and logged to sms_jobs (the same history
 // the admin Bulk SMS → History reads), tagged so the teacher can find their own.
 router.post('/staff-portal/message-parents', authed(async (req, res, db, decoded) => {
     const { message, className, studentIds } = req.body || {};
+    const channel = req.body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
     if (!message || !String(message).trim()) return res.status(400).json({ message: 'Message is required' });
 
     const allowed = await messageableClasses(db, decoded);
@@ -2016,8 +2017,6 @@ router.post('/staff-portal/message-parents', authed(async (req, res, db, decoded
     const numbers = Array.from(new Set(students.map(parentPhoneOf).filter(Boolean)));
     if (numbers.length === 0) return res.status(400).json({ message: 'None of the selected students have a parent phone number on file.' });
 
-    // Brand + queue via the shared SMS gateway (logs to sms_jobs & dispatches).
-    const { queueSms } = await import('../services/smsGateway.service');
     const { brandMessage } = await import('../services/talksasa.service');
     const tid = (req as any).tenantContext?.tenantId;
     let schoolName = (req as any).tenantContext?.tenantName || '';
@@ -2026,22 +2025,34 @@ router.post('/staff-portal/message-parents', authed(async (req, res, db, decoded
         schoolName = p?.name || '';
     }
     const branded = brandMessage(schoolName, String(message).trim());
+    if (channel === 'whatsapp') {
+        const { sendWhatsApp } = await import('../services/communications.service');
+        const results = await sendWhatsApp(db, { to: numbers, message: branded, schoolId: String(tid || ''), createdBy: String(decoded.staffId || ''), audience: `staff:${decoded.name || 'Teacher'}` });
+        const sent = results.filter(r => r.status === 'sent').length;
+        const failed = results.filter(r => r.status !== 'sent').length;
+        return res.json({ channel, message: `WhatsApp: ${sent} sent${failed ? `, ${failed} failed` : ''}`, recipients: numbers.length, sent, failed });
+    }
+    // Brand + queue via the shared SMS gateway (logs to sms_jobs & dispatches).
+    const { queueSms } = await import('../services/smsGateway.service');
     const result = await queueSms(db, String(tid || ''), numbers, branded, {
         audience: `staff:${decoded.name || 'Teacher'}`,   // tag so the teacher can find their own sends
         createdBy: String(decoded.staffId || ''),
     });
-    res.json({ message: `Message queued for ${numbers.length} parent(s)`, recipients: numbers.length, ...result });
+    res.json({ channel, message: `Message queued for ${numbers.length} parent(s)`, recipients: numbers.length, ...result });
 }));
 
 // The teacher's own sent messages (from sms_jobs, tagged with their staffId).
 router.get('/staff-portal/message-parents/history', authed(async (req, res, db, decoded) => {
-    const rows = await db.collection('sms_jobs')
-        .find({ createdBy: String(decoded.staffId || '') })
-        .sort({ createdAt: -1 }).limit(200).toArray().catch(() => []);
-    res.json(rows.map((r: any) => ({
-        _id: String(r._id), phone: r.phone, message: r.message,
-        status: r.status, audience: r.audience, createdAt: r.createdAt,
-    })));
+    const createdBy = String(decoded.staffId || '');
+    const [smsRows, whatsappRows] = await Promise.all([
+        db.collection('sms_jobs').find({ createdBy }).sort({ createdAt: -1 }).limit(200).toArray().catch(() => []),
+        db.collection('whatsapp_logs').find({ createdBy }).sort({ createdAt: -1 }).limit(200).toArray().catch(() => []),
+    ]);
+    const rows = [
+        ...smsRows.map((r: any) => ({ _id: String(r._id), phone: r.phone, message: r.message, status: r.status, audience: r.audience, channel: 'sms', createdAt: r.createdAt })),
+        ...whatsappRows.map((r: any) => ({ _id: String(r._id), phone: r.to, message: r.message, status: r.status, audience: r.audience, channel: 'whatsapp', createdAt: r.createdAt })),
+    ].sort((a: any, b: any) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 200);
+    res.json(rows);
 }));
 
 router.get('/staff-portal/summary', authed(async (req, res, db, decoded) => {

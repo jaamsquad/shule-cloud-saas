@@ -37,25 +37,25 @@ interface MForm {
     _id?: string; title: string; type: string; date: string; startTime: string; endTime: string; location: string;
     mode: string; link: string; description: string; color: string;
     categories: string[]; classNames: string[]; custom: Contact[];
-    reminderMinutes: number; reminderSms: boolean; reminderEmail: boolean;
+    reminderMinutes: number; reminderSms: boolean; reminderWhatsapp: boolean; reminderEmail: boolean;
 }
 const blank = (d = new Date()): MForm => ({
     title: "", type: "Staff meeting", date: ymd(d), startTime: "14:00", endTime: "15:00", location: "", mode: "in-person", link: "", description: "", color: COLORS[0],
-    categories: ["teachers"], classNames: [], custom: [], reminderMinutes: 0, reminderSms: true, reminderEmail: true,
+    categories: ["teachers"], classNames: [], custom: [], reminderMinutes: 0, reminderSms: true, reminderWhatsapp: false, reminderEmail: true,
 });
 const fromMeeting = (m: any): MForm => {
     const s = new Date(m.start), e = new Date(m.end);
     return {
         _id: m._id, title: m.title, type: m.type, date: ymd(s), startTime: hm(s), endTime: hm(e), location: m.location || "", mode: m.mode || "in-person", link: m.link || "",
         description: m.description || "", color: m.color || COLORS[0], categories: m.audience?.categories || [], classNames: m.audience?.classNames || [], custom: m.audience?.custom || [],
-        reminderMinutes: m.reminder?.minutesBefore || 0, reminderSms: m.reminder ? !!m.reminder.sms : true, reminderEmail: m.reminder ? !!m.reminder.email : true,
+        reminderMinutes: m.reminder?.minutesBefore || 0, reminderSms: m.reminder ? !!m.reminder.sms : true, reminderWhatsapp: !!m.reminder?.whatsapp, reminderEmail: m.reminder ? !!m.reminder.email : true,
     };
 };
 const toBody = (f: MForm) => ({
     title: f.title, type: f.type, location: f.location, mode: f.mode, link: f.link, description: f.description, color: f.color,
     start: new Date(`${f.date}T${f.startTime}`).toISOString(), end: new Date(`${f.date}T${f.endTime}`).toISOString(),
     audience: { categories: f.categories, classNames: f.categories.includes("parents") ? f.classNames : [], custom: f.custom },
-    reminder: f.reminderMinutes ? { minutesBefore: f.reminderMinutes, sms: f.reminderSms, email: f.reminderEmail } : null,
+    reminder: f.reminderMinutes ? { minutesBefore: f.reminderMinutes, sms: f.reminderSms, whatsapp: f.reminderWhatsapp, email: f.reminderEmail } : null,
 });
 const audienceLabel = (a: any) => {
     const parts: string[] = [];
@@ -122,6 +122,7 @@ function NotifyPanel({ meeting, onSent }: { meeting: any; onSent: () => void }) 
     const sentBefore = (meeting.notifications || []).length > 0;
     const [kind, setKind] = useState<string>(cancelled ? "cancel" : sentBefore ? "reminder" : "invite");
     const [useSms, setUseSms] = useState(true);
+    const [useWhatsapp, setUseWhatsapp] = useState(false);
     const [useEmail, setUseEmail] = useState(true);
     const [smsText, setSmsText] = useState("");
     const [emailSubject, setEmailSubject] = useState("");
@@ -136,14 +137,14 @@ function NotifyPanel({ meeting, onSent }: { meeting: any; onSent: () => void }) 
     });
 
     const send = async () => {
-        if (!useSms && !useEmail) return toast.error("Tick SMS, email or both");
+        if (!useSms && !useWhatsapp && !useEmail) return toast.error("Choose SMS, WhatsApp, email or a combination");
         if (!confirm(`Send this ${kind} to ${preview?.total ?? "the"} invited people?`)) return;
         setSending(true);
         try {
-            const r = await api.post(`${base}/meetings/${meeting._id}/notify`, { kind, sms: useSms, email: useEmail, smsText: smsText || undefined, emailSubject: emailSubject || undefined, emailBody: emailBody || undefined, templateIds: tplIds });
+            const r = await api.post(`${base}/meetings/${meeting._id}/notify`, { kind, sms: useSms, whatsapp: useWhatsapp, email: useEmail, smsText: smsText || undefined, emailSubject: emailSubject || undefined, emailBody: emailBody || undefined, templateIds: tplIds });
             const d = r.data;
-            const parts = [d.sms && `SMS: ${d.sms.sent + d.sms.queued} sent/queued${d.sms.failed ? `, ${d.sms.failed} failed` : ""}`, d.email && `Email: ${d.email.sent} sent${d.email.failed ? `, ${d.email.failed} failed` : ""}`].filter(Boolean);
-            (d.sms?.failed || d.email?.failed ? toast.warning : toast.success)(parts.join(" · ") || "Sent", { duration: 7000 });
+            const parts = [d.sms && `SMS: ${d.sms.sent + d.sms.queued} sent/queued${d.sms.failed ? `, ${d.sms.failed} failed` : ""}`, d.whatsapp && `WhatsApp: ${d.whatsapp.sent} sent${d.whatsapp.failed ? `, ${d.whatsapp.failed} failed` : ""}`, d.email && `Email: ${d.email.sent} sent${d.email.failed ? `, ${d.email.failed} failed` : ""}`].filter(Boolean);
+            (d.sms?.failed || d.whatsapp?.failed || d.email?.failed ? toast.warning : toast.success)(parts.join(" · ") || "Sent", { duration: 7000 });
             if (d.email?.error) toast.error(`Email: ${d.email.error}`, { duration: 8000 });
             onSent();
         } catch (e: any) { toast.error(e.response?.data?.message || "Could not send"); }
@@ -154,7 +155,7 @@ function NotifyPanel({ meeting, onSent }: { meeting: any; onSent: () => void }) 
         <div className="space-y-4">
             <div className="grid grid-cols-3 gap-2">
                 <FStat label="Invited" value={preview?.total ?? "…"} icon={Users} loading={isLoading} />
-                <FStat label="SMS" value={preview?.withPhone ?? "…"} icon={MessageSquare} tone="emerald" loading={isLoading} />
+                <FStat label="Phone contacts" value={preview?.withPhone ?? "…"} icon={MessageSquare} tone="emerald" loading={isLoading} />
                 <FStat label="Email" value={preview?.withEmail ?? "…"} icon={Mail} tone="sky" loading={isLoading} />
             </div>
             {preview?.byRole && <p className="text-xs text-slate-500">{Object.entries(preview.byRole).map(([r, n]) => `${n} ${r.toLowerCase()}${Number(n) === 1 ? "" : "s"}`).join(" · ")}</p>}
@@ -166,11 +167,16 @@ function NotifyPanel({ meeting, onSent }: { meeting: any; onSent: () => void }) 
             </div>
 
             <div className="rounded-xl border border-slate-200">
+                <label className="flex items-center gap-2 px-3 py-2.5 cursor-pointer text-sm font-semibold text-slate-700"><input type="checkbox" checked={useWhatsapp} onChange={e => setUseWhatsapp(e.target.checked)} /><MessageSquare className="w-4 h-4 text-emerald-600" /> WhatsApp</label>
+                {useWhatsapp && <p className="px-3 pb-3 text-[11px] text-slate-400">Uses the same personalized invitation text and your school's selected WhatsApp integration.</p>}
+            </div>
+
+            <div className="rounded-xl border border-slate-200">
                 <label className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100 cursor-pointer">
                     <span className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={useSms} onChange={e => setUseSms(e.target.checked)} /><MessageSquare className="w-4 h-4 text-emerald-600" /> SMS</span>
-                    {useSms && <span onClick={e => e.preventDefault()}><TemplatePicker channel="sms" align="right" onPick={t => { setSmsText(t.body); setTplIds(ids => [...ids, t._id]); }} /></span>}
+                    {(useSms || useWhatsapp) && <span onClick={e => e.preventDefault()}><TemplatePicker channel="sms" align="right" onPick={t => { setSmsText(t.body); setTplIds(ids => [...ids, t._id]); }} /></span>}
                 </label>
-                {useSms && (
+                {(useSms || useWhatsapp) && (
                     <div className="p-3">
                         <textarea rows={3} value={smsText} onChange={e => setSmsText(e.target.value)} className={`${inputCls} h-auto py-2`} placeholder="Leave empty for the standard wording — e.g. “Dear {name}, you are invited to {title} on {date} at {time}, {location}.”" />
                         <p className="text-[11px] text-slate-400 mt-1">{smsText.length} chars · {"{name} {title} {date} {time} {location} {link} {school}"} are filled for each person.</p>
@@ -392,6 +398,7 @@ export default function Meetings({ section }: { section?: "secretary" } = {}) {
                             </FField>
                             {form.reminderMinutes > 0 && <>
                                 <label className="flex items-center gap-2 h-10 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.reminderSms} onChange={e => setForm({ ...form, reminderSms: e.target.checked })} /> by SMS</label>
+                                <label className="flex items-center gap-2 h-10 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.reminderWhatsapp} onChange={e => setForm({ ...form, reminderWhatsapp: e.target.checked })} /> by WhatsApp</label>
                                 <label className="flex items-center gap-2 h-10 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.reminderEmail} onChange={e => setForm({ ...form, reminderEmail: e.target.checked })} /> by email</label>
                             </>}
                         </div>

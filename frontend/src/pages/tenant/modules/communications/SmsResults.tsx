@@ -19,6 +19,7 @@ const TYPES: { key: SourceType; label: string; icon: any; desc: string }[] = [
 
 export default function SmsResults() {
   const [type, setType] = useState<SourceType>("exam");
+  const [channel, setChannel] = useState<"sms" | "whatsapp">("sms");
   const [id, setId] = useState("");
   const [scheduledAt, setScheduledAt] = useState("");
   // Optional class + stream filter (leave blank = whole school).
@@ -42,15 +43,22 @@ export default function SmsResults() {
   const list = type === "exam" ? (sources?.exams || []) : type === "classTest" ? (sources?.classTests || []) : type === "cbc" ? (sources?.cbcActivities || []) : [];
 
   const send = useMutation({
-    mutationFn: () => sms.sendResults({
+    mutationFn: () => channel === "sms" ? sms.sendResults({
       type, id, scheduledAt: scheduledAt || null,
       classId: classId || undefined, className: cls?.name || undefined,
       streamId: streamId || undefined, streamName: stream?.name || undefined,
-    }),
+    }) : api.post("/communications/whatsapp/send-results", {
+      type, id,
+      classId: classId || undefined, className: cls?.name || undefined,
+      streamId: streamId || undefined, streamName: stream?.name || undefined,
+    }).then(r => r.data),
     onSuccess: (r: any) => {
-      toast.success(scheduledAt
-        ? `Scheduled results for ${r.recipients} learner(s).`
-        : `Results queued to ${r.recipients} parent(s)${r.provider === "device" ? " via your connected phone" : ""}.`);
+      const summary = channel === "sms" && scheduledAt
+        ? `Scheduled results for ${r.queued || r.recipients} learner(s).`
+        : channel === "sms" && r.provider === "device"
+          ? `Queued results for ${r.queued} parent(s) to your connected phone.`
+          : `${channel === "whatsapp" ? "WhatsApp" : "SMS"} results: ${r.sent ?? 0} sent${r.failed ? ` · ${r.failed} failed` : ""}.`;
+      (r.failed && !r.sent ? toast.warning : toast.success)(summary);
       setId("");
     },
     onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send results"),
@@ -84,7 +92,7 @@ export default function SmsResults() {
           <p className="text-[10px] text-indigo-600 font-bold leading-relaxed">
             {type === "skillReport"
               ? "A PDF of each learner's skill ratings is generated and emailed to their parent/guardian's email address."
-              : "A personalised SMS is generated for each learner and sent to their parent/guardian's number."}
+              : `A personalised ${channel === "whatsapp" ? "WhatsApp message" : "SMS"} is generated for each learner and sent to their parent/guardian's number.`}
           </p>
         </div>
       </div>
@@ -163,15 +171,17 @@ export default function SmsResults() {
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5">
-              <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Schedule (optional)</p>
-              <input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} className="w-full h-11 px-4 bg-slate-50 border border-slate-100 rounded-xl text-sm font-bold text-slate-700 focus:outline-none focus:border-[#5C67F2]" />
-              <p className="text-[10px] text-slate-400 mt-1.5">Leave empty to send now.</p>
+              <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Delivery channel</p>
+              <div className="flex gap-2">
+                {([['sms', 'SMS'], ['whatsapp', 'WhatsApp']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => { setChannel(value); if (value === "whatsapp") setScheduledAt(""); }} className={`h-9 px-4 rounded-xl border text-xs font-black ${channel === value ? "bg-[#5C67F2] text-white border-[#5C67F2]" : "bg-white text-slate-600 border-slate-200"}`}>{label}</button>)}
+              </div>
+              {channel === "sms" ? <div className="mt-4"><p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Schedule (optional)</p><input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} className="w-full h-11 px-4 bg-slate-50 border border-slate-100 rounded-xl text-sm font-bold text-slate-700 focus:outline-none focus:border-[#5C67F2]" /><p className="text-[10px] text-slate-400 mt-1.5">Leave empty to send now.</p></div> : <p className="text-[10px] text-slate-500 mt-3">WhatsApp results are sent immediately through the school's selected WhatsApp integration.</p>}
             </div>
 
             <button onClick={() => id && send.mutate()} disabled={!id || send.isPending}
               className="w-full h-14 bg-[#5C67F2] hover:bg-indigo-600 disabled:opacity-40 text-white font-black text-sm uppercase tracking-widest rounded-2xl flex items-center justify-center gap-3 shadow-xl shadow-indigo-200 transition-all">
               {send.isPending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
-              {scheduledAt ? "Schedule Results" : "Send Results to Parents"}
+              {channel === "sms" && scheduledAt ? "Schedule Results" : `Send ${channel === "whatsapp" ? "WhatsApp" : "SMS"} Results to Parents`}
             </button>
           </>
         )}

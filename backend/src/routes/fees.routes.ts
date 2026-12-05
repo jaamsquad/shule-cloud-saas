@@ -1716,7 +1716,8 @@ router.post('/schools/:sid/invoices/:id/remind', async (req: Request, res: Respo
         } else if (channel === 'whatsapp') {
             if (!phone) return res.status(400).json({ message: 'No parent phone on record for this student' });
             // Pass schoolId so the scanned WhatsApp (QR) session is used when connected.
-            await sendWhatsApp(tenantDb, { to: [phone], message: text, schoolId: (req as any).tenantContext?.tenantId });
+            const result = await sendWhatsApp(tenantDb, { to: [phone], message: text, schoolId: (req as any).tenantContext?.tenantId });
+            if (!result.some(r => r.status === 'sent')) return res.status(502).json({ message: result.find(r => r.error)?.error || 'WhatsApp reminder failed.' });
         } else { // sms — actually SEND via the school gateway (Talksasa, branded,
                  // immediate). Previously this only logged a row and never sent.
             if (!phone) return res.status(400).json({ message: 'No parent phone on record for this student' });
@@ -2930,12 +2931,15 @@ router.post('/schools/:sid/fees/defaulters/sms', requireRole('ADMIN'), async (re
         const schoolId = String((req as any).tenantContext?.tenantId || getSchoolId(req) || 'default');
         const ids: string[] = (req.body.student_ids || req.body.invoice_ids || []).map(String);
         const template = String(req.body.template || '').trim();
+        const channel = req.body.channel === 'whatsapp' ? 'whatsapp' : 'sms';
         if (!ids.length) return res.status(400).json({ data: null, meta: {}, errors: [{ code: 'VALIDATION_ERROR', message: 'No students selected' }] });
         if (!template) return res.status(400).json({ data: null, meta: {}, errors: [{ code: 'VALIDATION_ERROR', message: 'Write the reminder message' }] });
 
         const { queueSms } = await import('../services/smsGateway.service');
+        const { sendWhatsApp } = await import('../services/communications.service');
         const { openInvoices, invoiceBalance } = await import('../services/feeAid.service');
         const report: { student: string; phone: string; status: string; error?: string }[] = [];
+        const whatsappTargets: { student: string; phone: string; message: string }[] = [];
         for (const sid of Array.from(new Set(ids))) {
             let stu: any = null;
             try { stu = await db.collection('students').findOne({ _id: new ObjectId(sid) }); } catch { /* not an ObjectId */ }
@@ -2952,12 +2956,31 @@ router.post('/schools/:sid/fees/defaulters/sms', requireRole('ADMIN'), async (re
                 .replace(/\{class\}/g, stu.studentClass || stu.currentClass || '')
                 .replace(/\{parent\}/g, stu.parentName || stu.fatherName || stu.motherName || 'Parent');
             try {
-                const r: any = await queueSms(db, schoolId, [phone], text, { audience: 'fee_reminder', createdBy: (req as any).user?.sub });
-                const ok = r.provider === 'device' || r.sent > 0;
-                report.push({ student: name, phone, status: r.provider === 'device' ? 'queued' : (ok ? 'sent' : 'failed'), error: ok ? undefined : (r.error || 'Not sent') });
-                await db.collection('sms_logs').insertOne({ to: phone, message: text, status: ok ? 'Sent' : 'Failed', purpose: 'fee_reminder', studentId: sid, createdAt: new Date() }).catch(() => { });
+                if (channel === 'whatsapp') {
+                    whatsappTargets.push({ student: name, phone, message: text });
+                    continue;
+                } else {
+                    const r: any = await queueSms(db, schoolId, [phone], text, { audience: 'fee_reminder', createdBy: (req as any).user?.sub });
+                    const ok = r.provider === 'device' || r.sent > 0;
+                    report.push({ student: name, phone, status: r.provider === 'device' ? 'queued' : (ok ? 'sent' : 'failed'), error: ok ? undefined : (r.error || 'Not sent') });
+                    await db.collection('sms_logs').insertOne({ to: phone, message: text, status: ok ? 'Sent' : 'Failed', purpose: 'fee_reminder', studentId: sid, createdAt: new Date() }).catch(() => { });
+                }
             } catch (e: any) {
                 report.push({ student: name, phone, status: 'failed', error: e.message });
+            }
+        }
+        if (channel === 'whatsapp') {
+            for (let i = 0; i < whatsappTargets.length; i += 5) {
+                const outcomes = await Promise.all(whatsappTargets.slice(i, i + 5).map(async target => {
+                    try {
+                        const results: any[] = await sendWhatsApp(db, { to: [target.phone], message: target.message, schoolId });
+                        return { target, results };
+                    } catch (e: any) { return { target, error: e.message }; }
+                }));
+                for (const outcome of outcomes) {
+                    if ('results' in outcome && outcome.results.some(x => x.status === 'sent')) report.push({ student: outcome.target.student, phone: outcome.target.phone, status: 'sent' });
+                    else report.push({ student: outcome.target.student, phone: outcome.target.phone, status: 'failed', error: 'error' in outcome ? outcome.error : outcome.results.find(x => x.error)?.error || 'Not sent' });
+                }
             }
         }
         const sent_count = report.filter(r => r.status === 'sent' || r.status === 'queued').length;

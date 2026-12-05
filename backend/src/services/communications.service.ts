@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { Db } from 'mongodb';
 import { getMetaDb } from '../lib/mongodb';
 import { resolveEmailRoute } from '../lib/emailRouting';
+import { recordWhatsAppMessage } from './whatsapp/inbox.service';
 
 // ─── Settings ─────────────────────────────────────────────────────────────────
 // Config now lives on the Integrations page (integration_settings). We merge the
@@ -46,6 +47,8 @@ export const getCommSettings = async (db: Db): Promise<any> => {
             merged.whatsappApiKey = wa.accessToken || merged.whatsappApiKey;
             merged.whatsappPhoneNumberId = wa.phoneNumberId || merged.whatsappPhoneNumberId;
             merged.whatsappBusinessId = wa.businessId || merged.whatsappBusinessId;
+            merged.whatsappVerifyToken = wa.verifyToken || merged.whatsappVerifyToken;
+            merged.whatsappAppSecret = wa.appSecret || merged.whatsappAppSecret;
             merged.whatsappAccountMode = wa.accountMode || merged.whatsappAccountMode;
         }
 
@@ -56,7 +59,7 @@ export const getCommSettings = async (db: Db): Promise<any> => {
 };
 
 // ─── Recipient resolution ──────────────────────────────────────────────────────
-type Audience = 'all' | 'students' | 'parents' | 'staff';
+type Audience = 'all' | 'students' | 'parents' | 'staff' | 'teachers';
 
 const uniq = (arr: string[]) => Array.from(new Set(arr.map(s => String(s).trim()).filter(Boolean)));
 
@@ -102,11 +105,17 @@ export const resolvePhones = async (db: Db, audience: Audience): Promise<string[
         const p = await db.collection('parents').find({}).toArray().catch(() => []);
         p.forEach((x: any) => out.push(x.whatsappNumber || x.primaryPhone));
         const s = await db.collection('students').find({}).toArray().catch(() => []);
-        s.forEach((x: any) => out.push(x.parentPhone || x.fatherPhone || x.motherPhone));
+        s.forEach((x: any) => out.push(x.parentPhone || x.fatherPhone || x.motherPhone || x.guardianPhone));
     }
     if (want('staff')) {
         const st = await db.collection('staff').find({}).toArray().catch(() => []);
         st.forEach((x: any) => out.push(x.phone));
+    }
+    if (want('teachers')) {
+        const st = await db.collection('staff').find({}).toArray().catch(() => []);
+        st.forEach((x: any) => {
+            if (/teacher|tutor|lecturer/i.test(x.role || x.designation || '') || (x.subjects && x.subjects.length)) out.push(x.phone);
+        });
     }
     return uniq(out.map(p => normalizePhone(p)));
 };
@@ -142,8 +151,10 @@ export const resolveWhatsAppSender = async (settings: any, schoolId?: string): P
     const platformPhoneId = String(process.env.WHATSAPP_PHONE_ID || '').trim();
     const platformApi = platformToken && platformPhoneId ? { token: platformToken, phoneId: platformPhoneId } : null;
 
+    // Keep credentials tenant-owned by default. A school must explicitly opt
+    // into the platform account before any shared credentials can be selected.
     const mode = ['school', 'platform', 'auto'].includes(String(settings.whatsappAccountMode || ''))
-        ? String(settings.whatsappAccountMode) : 'auto';
+        ? String(settings.whatsappAccountMode) : 'school';
     const legacyProvider = !settings.whatsappAccountMode ? String(settings.whatsappProvider || '') : '';
     const ownQrConnected = !!schoolId && (await whatsAppManager.getStatus(schoolId)).status === 'connected';
 
@@ -151,8 +162,9 @@ export const resolveWhatsAppSender = async (settings: any, schoolId?: string): P
         return ownQrConnected ? { kind: 'qr', provider: 'qr', sessionId: schoolId! } : null;
     }
     if (legacyProvider === 'api') {
-        const credentials = ownApi || platformApi;
-        return credentials ? { kind: 'api', provider: ownApi ? 'api' : 'platform_api', ...credentials } : null;
+        if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
+        const credentials = mode === 'platform' ? platformApi : null;
+        return credentials ? { kind: 'api', provider: 'platform_api', ...credentials } : null;
     }
 
     if (mode === 'school') {
@@ -166,13 +178,11 @@ export const resolveWhatsAppSender = async (settings: any, schoolId?: string): P
         return platformQrConnected ? { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' } : null;
     }
 
-    // Automatic mode preserves a school's active QR/API connection, then uses
-    // the admin's shared Meta API credentials or platform WhatsApp QR session.
+    // Automatic mode chooses between this school's own QR and Meta connections.
+    // The shared platform account is selected only by choosing platform mode.
     if (ownQrConnected) return { kind: 'qr', provider: 'qr', sessionId: schoolId! };
     if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
-    if (platformApi) return { kind: 'api', provider: 'platform_api', ...platformApi };
-    const platformQrConnected = (await whatsAppManager.getStatus('platform')).status === 'connected';
-    return platformQrConnected ? { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' } : null;
+    return null;
 };
 
 export const sendEmail = async (
@@ -214,17 +224,52 @@ export const sendEmail = async (
 };
 
 // ─── WhatsApp ─────────────────────────────────────────────────────────────────
-// A school can send from its own Meta/QR account, or explicitly use the
-// platform admin's shared Meta/QR account. Auto mode prefers a school's active
-// connection and falls back to the admin account when the school has none.
+// A school can send from its own Meta/QR account, or explicitly choose the
+// platform admin's shared Meta/QR account. Automatic mode stays school-owned.
 export const sendWhatsApp = async (
     db: Db,
-    { to, message, schoolId }: { to: string[]; message: string; schoolId?: string },
+    { to, message, schoolId, createdBy, audience, preferredProvider, preferredAccountId }: {
+        to: string[]; message: string; schoolId?: string; createdBy?: string; audience?: string;
+        preferredProvider?: string; preferredAccountId?: string;
+    },
 ): Promise<SendResult[]> => {
     const s = await getCommSettings(db);
-    const sender = await resolveWhatsAppSender(s, schoolId);
+    let sender = await resolveWhatsAppSender(s, schoolId);
+    if (preferredProvider) {
+        const mode = ['school', 'platform', 'auto'].includes(String(s.whatsappAccountMode || ''))
+            ? String(s.whatsappAccountMode) : 'school';
+        const schoolAllowed = mode !== 'platform';
+        const platformAllowed = mode === 'platform';
+        const ownToken = String(s.whatsappApiKey || '').trim();
+        const ownPhoneId = String(s.whatsappPhoneNumberId || '').trim();
+        const platformToken = String(process.env.WHATSAPP_TOKEN || '').trim();
+        const platformPhoneId = String(process.env.WHATSAPP_PHONE_ID || '').trim();
+        const { whatsAppManager } = await import('./whatsapp/SessionManager');
+
+        if (preferredProvider === 'api' && schoolAllowed && ownToken && ownPhoneId
+            && (!preferredAccountId || preferredAccountId === ownPhoneId)) {
+            sender = { kind: 'api', provider: 'api', token: ownToken, phoneId: ownPhoneId };
+        } else if (preferredProvider === 'platform_api' && platformAllowed && platformToken && platformPhoneId
+            && (!preferredAccountId || preferredAccountId === platformPhoneId)) {
+            sender = { kind: 'api', provider: 'platform_api', token: platformToken, phoneId: platformPhoneId };
+        } else if (preferredProvider === 'qr' && schoolAllowed && schoolId
+            && (!preferredAccountId || preferredAccountId === schoolId)
+            && (await whatsAppManager.getStatus(schoolId)).status === 'connected') {
+            sender = { kind: 'qr', provider: 'qr', sessionId: schoolId };
+        } else if (preferredProvider === 'platform_qr' && platformAllowed
+            && (!preferredAccountId || preferredAccountId === 'platform')
+            && (await whatsAppManager.getStatus('platform')).status === 'connected') {
+            sender = { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' };
+        } else {
+            throw new Error('The WhatsApp account for this conversation is no longer available or selected for this school. Check WhatsApp settings.');
+        }
+    }
     if (!sender) {
         throw new Error('WhatsApp is not ready. Configure this school’s Meta Phone Number ID and Access Token, choose the shared admin account, or connect the required WhatsApp QR session.');
+    }
+    const ownSchoolQr = sender.kind === 'qr' && sender.sessionId === schoolId;
+    if (!ownSchoolQr && s.whatsappEnabled !== true) {
+        throw new Error('WhatsApp sending is disabled for this school. Enable the WhatsApp integration in Integrations.');
     }
 
     const recipients = uniq(to.map(t => normalizePhone(t)));
@@ -232,8 +277,19 @@ export const sendWhatsApp = async (
     const log = (r: SendResult, via: string) => {
         results.push(r);
         db.collection('whatsapp_logs').insertOne({
-            to: r.to, message, status: r.status, error: r.error || null,
-            channel: 'whatsapp', provider: via, createdAt: new Date(),
+            to: r.to, message, status: r.status, error: r.error || null, messageId: r.messageId || null,
+            channel: 'whatsapp', provider: via, createdBy: createdBy || null, audience: audience || null, createdAt: new Date(),
+        }).catch(() => {});
+        recordWhatsAppMessage(db, {
+            messageId: r.messageId,
+            phone: r.to,
+            text: message,
+            direction: 'outbound',
+            status: r.status,
+            error: r.error || null,
+            accountPhoneId: sender.kind === 'api' ? sender.phoneId : null,
+            accountProvider: sender.provider,
+            accountId: sender.kind === 'api' ? sender.phoneId : sender.sessionId,
         }).catch(() => {});
     };
 
@@ -261,7 +317,7 @@ export const sendWhatsApp = async (
             });
             const data: any = await resp.json().catch(() => ({}));
             const ok = resp.ok && Array.isArray(data?.messages);
-            log({ to: r, status: ok ? 'sent' : 'failed', error: ok ? null : (data?.error?.message || `HTTP ${resp.status}`) }, sender.provider);
+            log({ to: r, status: ok ? 'sent' : 'failed', messageId: data?.messages?.[0]?.id, error: ok ? null : (data?.error?.message || `HTTP ${resp.status}`) }, sender.provider);
         } catch (e: any) {
             log({ to: r, status: 'failed', error: e.message }, sender.provider);
         }

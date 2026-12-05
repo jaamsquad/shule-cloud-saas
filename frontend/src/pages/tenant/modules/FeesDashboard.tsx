@@ -132,19 +132,20 @@ const Th = ({ children, right }: any) => <th className={`px-3 py-2.5 text-[10px]
 const Empty = ({ cols, loading, text }: { cols: number; loading?: boolean; text: string }) => <tr><td colSpan={cols} className="py-10 text-center text-sm text-slate-400">{loading ? <Loader2 className="w-5 h-5 animate-spin mx-auto text-[#5C67F2]" /> : text}</td></tr>;
 
 function Overdue() {
-    const school = useSchoolBrand(); const [q, setQ] = useState(""); const [busy, setBusy] = useState(false);
+    const school = useSchoolBrand(); const [q, setQ] = useState(""); const [busy, setBusy] = useState(false); const [channel, setChannel] = useState<"sms" | "whatsapp">("sms");
     const { data = [], isLoading, refetch } = useQuery<any[]>({ queryKey: ["fees_overdue"], queryFn: async () => (await api.get("/fees/overview/overdue")).data });
     const rows = data.filter(r => !q || `${r.studentName} ${r.className} ${r.invoiceNo}`.toLowerCase().includes(q.toLowerCase()));
     const notify = async () => {
-        if (!rows.length || !confirm(`Send an SMS reminder to the parents of ${new Set(rows.map(r => r.studentId)).size} student(s) with overdue fees?`)) return;
+        if (!rows.length || !confirm(`Send a ${channel === "whatsapp" ? "WhatsApp" : "SMS"} reminder to the parents of ${new Set(rows.map(r => r.studentId)).size} student(s) with overdue fees?`)) return;
         setBusy(true);
-        try { const r = (await api.post("/fees/overview/notify", { invoiceIds: rows.map(x => x.invoiceId) })).data; toast[r.failed && !r.sent ? "error" : "success"](`Reminders: ${r.sent} sent${r.failed ? ` · ${r.failed} failed${r.message ? ` (${r.message})` : ""}` : ""}${r.noPhone ? ` · ${r.noPhone} without a phone number` : ""}`); }
+        try { const r = (await api.post("/fees/overview/notify", { invoiceIds: rows.map(x => x.invoiceId), channel })).data; toast[r.failed && !r.sent ? "error" : "success"](`${channel === "whatsapp" ? "WhatsApp" : "SMS"} reminders: ${r.sent} sent${r.failed ? ` · ${r.failed} failed${r.message ? ` (${r.message})` : ""}` : ""}${r.noPhone ? ` · ${r.noPhone} without a phone number` : ""}`); }
         catch (e: any) { toast.error(e.response?.data?.message || "Could not send"); } finally { setBusy(false); }
     };
     const print = () => printBranded(school, "Late fee payments", `<table><thead><tr><th>#</th><th>Student</th><th>Class</th><th>Invoice</th><th>Due date</th><th>Days late</th><th style="text-align:right">Balance</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.studentName)}</td><td>${esc(r.className)}</td><td>${esc(r.invoiceNo)}</td><td>${esc(r.dueDate)}</td><td>${r.daysOverdue}</td><td style="text-align:right">${esc(money(r.balance))}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="6">Total</td><td style="text-align:right">${esc(money(rows.reduce((s, r) => s + r.balance, 0)))}</td></tr></tfoot></table>`, "#5C67F2");
     return (
         <>
             <Toolbar q={q} setQ={setQ}>
+                <select value={channel} onChange={e => setChannel(e.target.value as "sms" | "whatsapp")} className="h-9 px-3 border border-slate-200 rounded-lg text-sm bg-white font-semibold"><option value="sms">SMS reminders</option><option value="whatsapp">WhatsApp reminders</option></select>
                 <button onClick={() => refetch()} className="h-9 px-3 rounded-lg bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5"><RefreshCw className="w-3.5 h-3.5" /> Refresh</button>
                 <button onClick={notify} disabled={busy || !rows.length} className="h-9 px-3 rounded-lg bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send notification</button>
                 <button onClick={print} disabled={!rows.length} className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 flex items-center gap-1.5 disabled:opacity-50"><Printer className="w-3.5 h-3.5" /> Print</button>

@@ -7,7 +7,7 @@ import { upcomingGreetableOccasions, greetingByKey, greetingForTitle } from '../
 import { googleCalendarEnv, buildGoogleAuthUrl, exchangeCodeForTokens, listGoogleEvents } from '../lib/googleCalendar';
 import { getConnection, saveConnection, disconnect as disconnectGoogle, syncEventToGoogle, deleteEventFromGoogle } from '../services/googleCalendarSync.service';
 import { callerOf, isSchoolAdmin } from '../lib/aiAssistant';
-import { resolveEmails, sendEmail, resolvePhones, schoolIdFromReq } from '../services/communications.service';
+import { resolveEmails, sendEmail, sendWhatsApp, resolvePhones, schoolIdFromReq } from '../services/communications.service';
 import { queueSms } from '../services/smsGateway.service';
 
 const router = express.Router();
@@ -365,6 +365,7 @@ router.post('/calendar/occasions/send', async (req: Request, res: Response) => {
         const schoolId = schoolIdFromReq(req);
         if (!schoolId) return res.status(400).json({ message: 'School context missing' });
         const { key, audience, message } = req.body || {};
+        const channel = req.body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
         const template = greetingByKey(String(key || ''));
         const text = String(message || template?.message || '').trim();
         if (!text) return res.status(400).json({ message: 'No message — pick a ready template or write one' });
@@ -372,8 +373,16 @@ router.post('/calendar/occasions/send', async (req: Request, res: Response) => {
         const numbers = aud === 'both'
             ? Array.from(new Set([...(await resolvePhones(db, 'parents')), ...(await resolvePhones(db, 'staff'))]))
             : await resolvePhones(db, aud);
-        const r = await queueSms(db, schoolId, numbers, text, { audience: `occasion_${key || 'custom'}`, createdBy: caller.id });
-        res.json({ message: `Sent to ${r.queued} recipient${r.queued === 1 ? '' : 's'}`, ...r });
+        if (!numbers.length) return res.status(409).json({ message: 'No recipients with phone numbers were found.' });
+        if (channel === 'whatsapp') {
+            const results = await sendWhatsApp(db, { to: numbers, message: text, schoolId });
+            const sent = results.filter(r => r.status === 'sent').length;
+            const failed = results.filter(r => r.status !== 'sent').length;
+            res.json({ channel, sent, failed, message: `WhatsApp wish sent to ${sent} recipient${sent === 1 ? '' : 's'}${failed ? `; ${failed} failed` : ''}` });
+        } else {
+            const r = await queueSms(db, schoolId, numbers, text, { audience: `occasion_${key || 'custom'}`, createdBy: caller.id });
+            res.json({ channel, message: `SMS queued for ${r.queued} recipient${r.queued === 1 ? '' : 's'}`, ...r });
+        }
     } catch (error: any) {
         res.status(500).json({ message: error.message || 'Unable to send this wish' });
     }

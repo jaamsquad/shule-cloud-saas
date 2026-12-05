@@ -30,6 +30,7 @@ export default function StaffManageLogin() {
     const { items: staffList = [], isLoading } = useItems("staff");
     const [searchTerm, setSearchTerm] = useState("");
     const [roleFilter, setRoleFilter] = useState("all");
+    const [waSending, setWaSending] = useState(false);
     const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
     const [editValues, setEditValues] = useState<Record<string, { username: string; password: string }>>({});
 
@@ -109,6 +110,41 @@ export default function StaffManageLogin() {
         toast.success(`Sending login details by SMS to ${recipients.length} staff...`);
     };
 
+    const sendWhatsApp = async (staff: any) => {
+        if (!staff.phone) { toast.error("No phone number on file for this staff member"); return; }
+        if (!staff.portalUsername || !staff.portalPassword) { toast.error("Generate or save credentials for this staff member first"); return; }
+        try {
+            const message = credentialsSmsText(staff, staff.portalUsername, staff.portalPassword);
+            const r = (await api.post("/communications/whatsapp/send", { to: [staff.phone], message })).data;
+            toast.success(r.pendingApproval ? "Login details submitted for WhatsApp approval." : `Login details sent by WhatsApp${r.failed ? ` (${r.failed} failed)` : ""}.`);
+        } catch (e: any) { toast.error(e?.response?.data?.message || "Failed to send WhatsApp message"); }
+    };
+
+    const whatsappAll = async () => {
+        const recipients = (staffList as any[]).filter((s: any) => s.phone && s.portalUsername && s.portalPassword);
+        if (!recipients.length) { toast.info("No staff with both a phone number and saved credentials"); return; }
+        setWaSending(true);
+        try {
+            let pending = 0, sent = 0, failed = 0;
+            // Credentials are personalized, so send one approved/direct message per staff member.
+            for (let i = 0; i < recipients.length; i += 5) {
+                const batch = await Promise.allSettled(recipients.slice(i, i + 5).map(async staff => {
+                    const message = credentialsSmsText(staff, staff.portalUsername, staff.portalPassword);
+                    return (await api.post("/communications/whatsapp/send", { to: [staff.phone], message })).data;
+                }));
+                for (const result of batch) {
+                    if (result.status === "rejected") { failed++; continue; }
+                    if (result.value.pendingApproval) pending++;
+                    else { sent += result.value.sent || 0; failed += result.value.failed || 0; }
+                }
+            }
+            const parts = [`${sent} sent`, `${failed} failed`];
+            if (pending) parts.push(`${pending} pending admin approval`);
+            (failed && !sent ? toast.warning : toast.success)(`WhatsApp login details: ${parts.join(" · ")}.`);
+        } catch (e: any) { toast.error(e?.response?.data?.message || "Failed to send WhatsApp login details"); }
+        finally { setWaSending(false); }
+    };
+
     const designations = [...new Set((staffList as any[]).map((s: any) => s.designation).filter(Boolean))];
 
     return (
@@ -149,6 +185,9 @@ export default function StaffManageLogin() {
                         </button>
                         <button onClick={smsAll} className="h-10 px-6 bg-teal-600 hover:bg-teal-700 text-white font-black text-[9px] uppercase tracking-widest rounded-xl flex items-center justify-center gap-2 transition-all shadow-md">
                             <MessageSquare className="w-3.5 h-3.5" /> SMS All
+                        </button>
+                        <button onClick={whatsappAll} disabled={waSending} className="h-10 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-[9px] uppercase tracking-widest rounded-xl flex items-center justify-center gap-2 transition-all shadow-md">
+                            <MessageSquare className="w-3.5 h-3.5" /> {waSending ? "Sending…" : "WhatsApp All"}
                         </button>
                     </div>
                 </div>
@@ -223,6 +262,12 @@ export default function StaffManageLogin() {
                                                 {s.portalUsername && s.portalPassword && (
                                                     <button onClick={() => smsMut.mutate(s)} title={s.phone ? "SMS login details" : "No phone number on file"} disabled={!s.phone}
                                                         className="w-8 h-8 bg-teal-50 hover:bg-teal-100 text-teal-600 border border-teal-100 rounded-xl flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                                        <MessageSquare className="w-3.5 h-3.5" />
+                                                    </button>
+                                                )}
+                                                {s.portalUsername && s.portalPassword && (
+                                                    <button onClick={() => sendWhatsApp(s)} title={s.phone ? "WhatsApp login details" : "No phone number on file"} disabled={!s.phone}
+                                                        className="w-8 h-8 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-100 rounded-xl flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
                                                         <MessageSquare className="w-3.5 h-3.5" />
                                                     </button>
                                                 )}

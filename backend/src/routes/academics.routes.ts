@@ -1,4 +1,4 @@
-import { Router, Request } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import * as c from '../controllers/academics.controller';
 import { encrypt, decrypt, maskKey } from '../lib/crypto';
 import { getMetaDb } from '../lib/mongodb';
@@ -959,6 +959,8 @@ router.get('/global-resources', async (req, res) => {
 // Only collections with sensitive writes are gated; others stay admin-only by
 // virtue of the module not being visible to non-admins.
 const COLLECTION_MODULE: Record<string, string> = {
+    integration_settings: 'settings',
+    communication_settings: 'settings',
     classes: 'classes', streams: 'classes', levels: 'classes', sessions: 'classes',
     invoices: 'fees', fee_particulars: 'fees', fee_structures: 'fees', discount_types: 'fees', discount_settings: 'fees', fee_accounts: 'fees', transactions: 'fees',
     chart_of_accounts: 'accounts', income: 'accounts', expenses: 'accounts',
@@ -972,25 +974,37 @@ const COLLECTION_MODULE: Record<string, string> = {
     lms_courses: 'live_class', lms_lessons: 'live_class', lms_quizzes: 'live_class',
 };
 
+// Integration and communication settings can contain WhatsApp tokens and Meta
+// app secrets. Keep reads and writes limited to administrators in their tenant DB.
+const requireSchoolAdminForIntegrations = (req: Request, res: Response, next: NextFunction) => {
+    const role = String(req.tenantContext?.user?.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+    if (!req.tenantDb || !['school admin', 'super admin', 'admin'].includes(role)) {
+        return res.status(403).json({ message: 'Only a school administrator can access integration credentials' });
+    }
+    next();
+};
+
 ['enrollments','transactions','invoices','classes','streams','sessions','levels','staff_subjects','chart_of_accounts','income','expenses','fee_particulars','fee_structures','periods','discount_types','discount_settings','fee_accounts','theme_settings','homework','weekdays','timetable_periods','rooms','timetables','timetable_slots','substitutions','constraints','transport_zones','buses','transport_settings','live_meetings','curriculum_frameworks','academic_resources','academic_assignments','lesson_plans','schemes_of_work','student_transfers','student_discipline','student_medical','student_documents','hostels','hostel_rooms','hostel_beds','hostel_allocations','hostel_attendance_records','hostel_fees','hostel_settings','announcements','sms_logs','email_logs','messages','message_threads','communication_settings','integration_settings','lms_courses','lms_lessons','lms_quizzes','lms_quiz_attempts','lms_enrollments','role_permissions','admissions','roles','stream_templates','grade_templates','curriculum_settings','report_card_generations','portal_requisitions','portal_clearances','portal_registrations','parents','notification_settings','communication_prefs','email_logs','whatsapp_logs','term_settings','term_breaks','term_holidays','term_activities','assets','attendance','audit_logs','login_logs','leave_requests','salary_payments','purchases','student_enrollments','library_members','library_books','library_issues','pos_products','pos_orders','transport_pickups','form_templates','mpesa_c2b_payments','accounting_journals'].forEach(col => {
     const mk = COLLECTION_MODULE[col];
+    const integrationGuard = ['integration_settings', 'communication_settings'].includes(col)
+        ? [requireSchoolAdminForIntegrations] : [];
     const cr = mk ? [enforceCrud(mk, 'create')] : [];
     const up = mk ? [enforceCrud(mk, 'update')] : [];
     const de = mk ? [enforceCrud(mk, 'delete')] : [];
     // a class may sit in only one fee structure per term (lib/feeStructureGuard)
     if (col === 'fee_structures') { cr.push(feeStructureGuard); up.push(feeStructureGuard); }
 
-    router.get(`/${col}`,    c.getItems(col));
-    router.get(`/${col}/:id`, c.getItem(col));
-    router.post(`/${col}`,   ...cr, c.createItem(col));
-    router.patch(`/${col}/:id`,  ...up, c.updateItem(col));
-    router.delete(`/${col}/:id`, ...de, c.deleteItem(col));
+    router.get(`/${col}`,    ...integrationGuard, c.getItems(col));
+    router.get(`/${col}/:id`, ...integrationGuard, c.getItem(col));
+    router.post(`/${col}`,   ...integrationGuard, ...cr, c.createItem(col));
+    router.patch(`/${col}/:id`,  ...integrationGuard, ...up, c.updateItem(col));
+    router.delete(`/${col}/:id`, ...integrationGuard, ...de, c.deleteItem(col));
 
-    router.get(`/academics/${col}`,    c.getItems(col));
-    router.get(`/academics/${col}/:id`, c.getItem(col));
-    router.post(`/academics/${col}`,   ...cr, c.createItem(col));
-    router.patch(`/academics/${col}/:id`,  ...up, c.updateItem(col));
-    router.delete(`/academics/${col}/:id`, ...de, c.deleteItem(col));
+    router.get(`/academics/${col}`,    ...integrationGuard, c.getItems(col));
+    router.get(`/academics/${col}/:id`, ...integrationGuard, c.getItem(col));
+    router.post(`/academics/${col}`,   ...integrationGuard, ...cr, c.createItem(col));
+    router.patch(`/academics/${col}/:id`,  ...integrationGuard, ...up, c.updateItem(col));
+    router.delete(`/academics/${col}/:id`, ...integrationGuard, ...de, c.deleteItem(col));
 });
 
 // Tuition per class, optionally a different price per term (Fees → Class Tuition) — lib/classTuition.

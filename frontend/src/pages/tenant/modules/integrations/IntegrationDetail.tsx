@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, Navigate } from "react-router-dom";
 import api from "@/lib/api";
 import { API_ORIGIN } from "@/lib/config";
+import { currentTenantSubdomain } from "@/lib/portal";
 import { toast } from "sonner";
 import { INTEGRATIONS_CONFIG, BrandLogo } from "./IntegrationsPage";
 import { SMS_API_KEYS, SMS_PROVIDERS_KEY, SmsChoice, SmsChoiceDialog, SmsPriorityCard, useSmsProviders } from "./SmsProviderChoice";
@@ -131,10 +132,35 @@ export default function IntegrationDetail() {
     };
 
     const webhookBase = `${API_ORIGIN}/api/v1`;   // callbacks go to the API domain, not the frontend
-    const webhookUrl  = (intg as any).webhook ? `${webhookBase}/${(intg as any).webhook}` : null;
+    const hasOwnMetaCredentials = !!(config.phoneNumberId && config.accessToken);
+    const schoolScopedWebhook = intg.key === "whatsapp"
+        && config.accountMode !== "platform"
+        && hasOwnMetaCredentials;
+    const schoolSlug = schoolScopedWebhook ? (() => {
+        if (typeof window === "undefined") return null;
+        const activeBranch = localStorage.getItem("active_branch_subdomain");
+        if (activeBranch) return activeBranch;
+        try {
+            const storedTenant = JSON.parse(localStorage.getItem("tenant") || "{}").subdomain;
+            if (storedTenant) return storedTenant;
+        } catch { /* use the tenant host below */ }
+        try {
+            const part = localStorage.getItem("auth_token")?.split(".")[1];
+            if (part) {
+                const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+                const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+                if (payload.tenantSubdomain) return payload.tenantSubdomain;
+            }
+        } catch { /* use the tenant host below */ }
+        return currentTenantSubdomain();
+    })() : null;
+    const webhookUrl  = (intg as any).webhook
+        ? `${webhookBase}/${(intg as any).webhook}${schoolSlug ? `?school=${encodeURIComponent(schoolSlug)}` : ""}`
+        : null;
     const whatsappEnvTemplate = [
-        `WHATSAPP_VERIFY_TOKEN=${config.verifyToken || "paste_your_chosen_verify_token"}`,
-        "WHATSAPP_APP_SECRET=paste_your_meta_app_secret",
+        "# Shared callback fallback only; each school's own callback uses its saved settings",
+        "WHATSAPP_VERIFY_TOKEN=paste_shared_verify_token",
+        "WHATSAPP_APP_SECRET=paste_shared_meta_app_secret",
         "# Optional shared admin Meta Cloud sender (set both together)",
         "WHATSAPP_TOKEN=paste_shared_admin_access_token",
         "WHATSAPP_PHONE_ID=paste_shared_admin_phone_number_id",
@@ -397,11 +423,11 @@ export default function IntegrationDetail() {
                                         <MessageCircle className="w-4 h-4" /> WhatsApp sending account for this school
                                     </h2>
                                     <p className="text-xs text-emerald-800 font-medium mb-4">
-                                        Choose a school-owned Meta account or send through the ShuleCloud admin account.
+                                        This school's Meta credentials and conversations stay in its tenant. The shared admin sender is opt-in.
                                     </p>
-                                    <select value={config.accountMode || "auto"} onChange={e => updateField("accountMode", e.target.value)}
+                                    <select value={config.accountMode || "school"} onChange={e => updateField("accountMode", e.target.value)}
                                         className="w-full sm:max-w-xl h-11 px-4 bg-white border border-emerald-200 rounded-xl text-sm font-bold text-gray-700 focus:outline-none focus:border-emerald-500">
-                                        <option value="auto">Automatic — school connection first, admin account as fallback</option>
+                                        <option value="auto">Automatic — use this school's own QR or Meta account</option>
                                         <option value="school">School's own WhatsApp connection only</option>
                                         <option value="platform">ShuleCloud admin's shared WhatsApp account</option>
                                     </select>
@@ -410,7 +436,7 @@ export default function IntegrationDetail() {
                                             ? "Uses this school's Meta credentials, or its connected school WhatsApp QR session."
                                             : config.accountMode === "platform"
                                                 ? "Uses the admin Meta sender from WHATSAPP_TOKEN and WHATSAPP_PHONE_ID, or the connected Platform WhatsApp QR session."
-                                                : "Uses this school's connected QR or complete Meta credentials first; otherwise falls back to the admin Meta sender or Platform WhatsApp QR session."}
+                                                : "Uses this school's active QR or Meta account. Shared admin credentials are used only when Platform is selected."}
                                     </p>
                                     <p className="text-[11px] text-emerald-900 mt-3 font-bold">Remember to save your selection.</p>
                                 </div>
@@ -419,6 +445,11 @@ export default function IntegrationDetail() {
                                     <h2 className="text-sm font-black text-gray-800 mb-2 flex items-center gap-2">
                                         <Zap className="w-4 h-4 text-[#5C67F2]" /> Meta WhatsApp callback URL
                                     </h2>
+                                    <p className="text-xs text-emerald-800 font-semibold mb-3">{schoolSlug
+                                        ? config.appSecret && config.verifyToken
+                                            ? "This URL is scoped to this school. Its saved Meta App Secret and verify token are used, and its messages stay in this school's database."
+                                            : "This URL is scoped to this school. Save its Meta App Secret and verify token before adding it to Meta."
+                                        : "This URL uses the shared backend environment token and App Secret. Shared messages are routed to schools that explicitly selected the admin sender."}</p>
                                     <p className="text-xs text-gray-500 font-medium mb-4">Paste this URL in Meta Developers → WhatsApp → Configuration → Webhook.</p>
                                     <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
                                         <code className="flex-1 text-sm font-mono text-[#5C67F2] break-all">{webhookUrl}</code>
@@ -433,7 +464,9 @@ export default function IntegrationDetail() {
                                     <div className="flex items-start justify-between gap-3 flex-wrap">
                                         <div>
                                             <h3 className="text-sm font-black text-gray-800">Webhook Verify Token</h3>
-                                            <p className="text-xs text-gray-500 mt-1">This value is visible here. Use the exact same value in Meta and the backend's WHATSAPP_VERIFY_TOKEN setting.</p>
+                                            <p className="text-xs text-gray-500 mt-1">{schoolSlug
+                                                ? "This value is visible and copyable. Use it in this school's Meta webhook settings; it is stored with this school's integration."
+                                                : "This saved school token is used with its school-scoped callback. The current shared callback uses WHATSAPP_VERIFY_TOKEN from the backend environment."}</p>
                                         </div>
                                         {config.verifyToken && <button onClick={() => copyToClipboard(config.verifyToken)} className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-[10px] font-black uppercase rounded-lg">
                                             <Copy className="w-3 h-3" /> Copy token
@@ -448,14 +481,14 @@ export default function IntegrationDetail() {
                                     <div className="flex items-start justify-between gap-3 flex-wrap mb-3">
                                         <div>
                                             <h3 className="text-sm font-black">Backend environment setup</h3>
-                                            <p className="text-xs text-slate-300 mt-1">Copy this template to the backend environment, replace placeholders, and restart the API.</p>
+                                            <p className="text-xs text-slate-300 mt-1">Use these environment variables for the shared callback fallback. School-specific callbacks use the saved values above.</p>
                                         </div>
                                         <button onClick={() => copyToClipboard(whatsappEnvTemplate)} className="flex items-center gap-1.5 px-3 py-2 bg-white text-slate-900 text-[10px] font-black uppercase rounded-lg hover:bg-slate-100">
                                             <Copy className="w-3 h-3" /> Copy .env template
                                         </button>
                                     </div>
                                     <pre className="overflow-x-auto whitespace-pre rounded-xl bg-slate-950 border border-slate-700 p-4 text-xs leading-6 font-mono text-emerald-300">{whatsappEnvTemplate}</pre>
-                                    <p className="text-[11px] text-slate-300 mt-3">The shared admin Meta sender variables are optional; set both only when using the admin's Meta Cloud account. The Meta App Secret stays in the backend environment.</p>
+                                    <p className="text-[11px] text-slate-300 mt-3">The shared admin sender variables are optional. School-specific callbacks validate with the Meta App Secret saved in this school's isolated integration settings.</p>
                                 </div>
 
                                 <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
@@ -464,8 +497,10 @@ export default function IntegrationDetail() {
                                         <div>
                                             <p className="text-sm font-black text-amber-800 mb-1">Meta setup steps</p>
                                             <ol className="space-y-1 text-xs text-amber-800 font-medium list-decimal list-inside">
-                                                <li>Set WHATSAPP_VERIFY_TOKEN and WHATSAPP_APP_SECRET on the backend.</li>
-                                                <li>Enter the identical verify token in Meta when subscribing to the WhatsApp Business Account webhook.</li>
+                                                <li>Save this school's Meta App Secret and choose a verify token in its Integration settings.</li>
+                                                <li>{schoolSlug
+                                                    ? "Use the copied school-specific callback URL and the identical verify token in this school's Meta app."
+                                                    : "For the shared callback, use WHATSAPP_VERIFY_TOKEN and WHATSAPP_APP_SECRET from the backend environment."}</li>
                                                 <li>Subscribe to the messages field. Valid signed events are stored and duplicate deliveries are deduplicated.</li>
                                             </ol>
                                         </div>

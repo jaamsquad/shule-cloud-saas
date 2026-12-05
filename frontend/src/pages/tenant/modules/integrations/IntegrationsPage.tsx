@@ -224,22 +224,23 @@ export const INTEGRATIONS_CONFIG = [
     // ── WhatsApp ─────────────────────────────────────────────────────────────
     {
         key: "whatsapp", name: "WhatsApp Business", category: "WhatsApp", logo: MessageCircle, color: "#25D366",
-        description: "Use each school's own Meta account or send through ShuleCloud's shared admin account.",
+        description: "Configure a separate Meta account for this school, or explicitly select ShuleCloud's shared admin account.",
         docsUrl: "https://developers.facebook.com/docs/whatsapp",
         testEndpoint: "/integrations/test/whatsapp",
         webhook: "whatsapp/callback",
         guide: [
             "Set up a Meta Business account at business.facebook.com",
             "Create a WhatsApp Business app in the Meta Developer Portal",
-            "Choose automatic, school-owned, or ShuleCloud shared sending in the Webhook tab",
+            "School-owned sending is the default. Select the shared admin sender only when this school wants to share it",
             "For a school-owned Meta account, enter its Phone Number ID and permanent access token",
             "For the shared account, the owner must connect Platform WhatsApp or configure the admin Meta sender in the backend environment",
-            "Register the callback URL shown in the Webhook tab; the verify token must match WHATSAPP_VERIFY_TOKEN on the backend",
+            "Use the school's saved verify token and App Secret for its scoped callback; use backend environment values for the shared base callback",
         ],
         fields: [
             { label: "Phone Number ID",       field: "phoneNumberId",  masked: false },
             { label: "Access Token",          field: "accessToken",    masked: true },
             { label: "Business Account ID",   field: "businessId",     masked: false },
+            { label: "Meta App Secret",       field: "appSecret",      masked: true, hint: "Used to verify this school's webhook" },
             { label: "Webhook Verify Token",  field: "verifyToken",    masked: false, hint: "Visible and copyable" },
         ],
     },

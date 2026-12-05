@@ -83,8 +83,8 @@ class StudentDetailScreen extends ConsumerWidget {
                             Expanded(
                               child: OutlinedButton.icon(
                                 onPressed: () => _messageParent(context, ref, student),
-                                icon: const Icon(Icons.sms, size: 18),
-                                label: const Text('Send SMS'),
+                                icon: const Icon(Icons.message, size: 18),
+                                label: const Text('Message Parent'),
                               ),
                             ),
                           ],
@@ -158,30 +158,49 @@ class StudentDetailScreen extends ConsumerWidget {
     if (await canLaunchUrl(uri)) await launchUrl(uri);
   }
 
-  // Compose an SMS to the parent through the school gateway (logged for admin).
+  // Compose a parent message using the school's SMS or WhatsApp sender.
   Future<void> _messageParent(BuildContext context, WidgetRef ref, Student student) async {
     final controller = TextEditingController();
-    final send = await showDialog<bool>(
+    var channel = 'sms';
+    final selectedChannel = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Message ${student.parentName ?? "parent"}'),
-        content: TextField(
-          controller: controller,
-          maxLines: 4,
-          maxLength: 300,
-          decoration: const InputDecoration(hintText: 'Type your message…'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Message ${student.parentName ?? "parent"}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                value: channel,
+                decoration: const InputDecoration(labelText: 'Send using'),
+                items: const [
+                  DropdownMenuItem(value: 'sms', child: Text('SMS')),
+                  DropdownMenuItem(value: 'whatsapp', child: Text('WhatsApp')),
+                ],
+                onChanged: (value) { if (value != null) setDialogState(() => channel = value); },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 4,
+                maxLength: channel == 'whatsapp' ? 4096 : 300,
+                decoration: const InputDecoration(hintText: 'Type your message…'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, channel), child: Text(channel == 'whatsapp' ? 'Send WhatsApp' : 'Send SMS')),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send')),
-        ],
       ),
     );
-    if (send != true || controller.text.trim().isEmpty) return;
+    if (selectedChannel == null || controller.text.trim().isEmpty) return;
+    final channelLabel = selectedChannel == 'whatsapp' ? 'WhatsApp' : 'SMS';
     try {
-      await ref.read(studentRepoProvider).messageParent(student.id, controller.text.trim());
+      await ref.read(studentRepoProvider).messageParent(student.id, controller.text.trim(), channel: selectedChannel);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Message sent to parent')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$channelLabel sent to parent')));
       }
     } catch (e) {
       if (context.mounted) {
