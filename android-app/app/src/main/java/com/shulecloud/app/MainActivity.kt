@@ -87,7 +87,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         requestNotificationPermissionIfNeeded()
-        setupToolbar()
         configureWebView()
         configureCookies()
         setupClients { keepSplash = false }
@@ -654,16 +653,6 @@ class MainActivity : AppCompatActivity() {
                 webView.postDelayed({ backPressedOnce = false }, 2000)
             }
         })
-    }
-
-    private fun setupToolbar() {
-        binding.toolbar.setOnMenuItemClickListener { item ->
-            if (item.itemId == R.id.action_refresh) {
-                if (NetworkUtil.isOnline(this)) webView.reload()
-                else showError(ErrorType.NO_INTERNET)
-                true
-            } else false
-        }
     }
 
     // ── Error page ────────────────────────────────────────────────────────────

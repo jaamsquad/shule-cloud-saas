@@ -14,7 +14,7 @@
 
     <!-- Splash screen (uses the AndroidX SplashScreen library). -->
     <style name="Theme.ShuleCloud.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/purple</item>
+        <item name="windowSplashScreenBackground">@color/brand_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
         <item name="postSplashScreenTheme">@style/Theme.ShuleCloud</item>
     </style>

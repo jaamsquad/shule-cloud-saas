@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ShuleCloud</string>
+    <string name="app_name">shulecloud</string>
     <string name="default_notification_channel_id">shulecloud_default</string>
     <string name="retry">Retry</string>
     <string name="refresh">Refresh</string>
