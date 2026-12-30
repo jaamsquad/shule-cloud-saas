@@ -183,7 +183,9 @@ export const getItems = (collectionName: string) => async (req: Request, res: Re
             finalQuery = mergeFilter(query, scopeForCollection(collectionName, scope));
         }
 
-        const items = await db.collection(collectionName).find(finalQuery).toArray();
+        const cursor = db.collection(collectionName).find(finalQuery);
+        if (collectionName === 'admissions') cursor.sort({ createdAt: -1, applicationDate: -1 });
+        const items = await cursor.toArray();
         res.json(items);
     } catch (error: any) {
         console.error(`[Controller] Error fetching ${collectionName}:`, error.message);

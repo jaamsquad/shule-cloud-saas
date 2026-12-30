@@ -19,8 +19,9 @@ import { releaseScheduledSms } from './services/smsScheduler';
 // Quieten libsignal's direct console noise (huge SessionEntry dumps on key rotation).
 installSignalLogFilter();
 
-// Force port 3000 to match Vite proxy
-const PORT = 3000;
+// Use the hosting provider's assigned port when deployed; local development
+// continues to use port 3000 (the Vite proxy target).
+const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 
 async function bootstrap() {
     try {

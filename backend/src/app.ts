@@ -186,13 +186,18 @@ app.get('/api/v1/public/apply/:subdomain', async (req, res) => {
         const tenant = await getMetaDb().collection('Tenant').findOne({ subdomain: { $regex: `^\\s*${esc}\\s*$`, $options: 'i' } });
         if (!tenant) return res.status(404).json({ message: 'School not found' });
         const db = getTenantDb(tenant.databaseName || subdomainToDbName(tenant.subdomain));
-        const classes = await db.collection('classes').find({}).project({ name: 1, levelName: 1 }).toArray().catch(() => []);
+        // Public applicants choose a class only. Streams are an internal
+        // placement decision after admission, so expose the V2 class catalog.
+        let classes = await db.collection('v2_classes').find({ deletedAt: { $exists: false } })
+            .project({ name: 1 }).sort({ level: 1, name: 1 }).toArray().catch(() => [] as any[]);
+        if (!classes.length) classes = await db.collection('classes').find({}).project({ name: 1, levelName: 1 }).toArray().catch(() => [] as any[]);
         res.json({
             name: tenant.instituteName || tenant.name || sub,
             logo: tenant.logo || tenant.schoolLogo || null,
             subdomain: tenant.subdomain,
             tagline: tenant.tagline || null,
-            classes: classes.map((c: any) => c.name || c.levelName).filter(Boolean),
+            schoolType: tenant.schoolType || tenant.school_type || 'Mixed',
+            classes: [...new Set(classes.map((c: any) => String(c.name || c.levelName || '').trim()).filter(Boolean))],
         });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
@@ -206,14 +211,30 @@ app.post('/api/v1/public/apply/:subdomain', async (req, res) => {
         if (!tenant) return res.status(404).json({ message: 'School not found' });
         const db = getTenantDb(tenant.databaseName || subdomainToDbName(tenant.subdomain));
         const b = req.body || {};
-        if (!b.applicantName || !b.contactPhone) return res.status(400).json({ message: 'Applicant name and contact phone are required' });
+        if (!String(b.applicantName || '').trim() || !String(b.classApplied || '').trim() || !String(b.parentName || '').trim() || !String(b.contactPhone || '').trim()) {
+            return res.status(400).json({ message: 'Student name, class, parent or guardian name, and contact phone are required' });
+        }
         const appNo = `APP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
         const doc = {
             applicationNo: appNo,
             applicantName: b.applicantName, dob: b.dob || '', gender: b.gender || '',
-            classApplied: b.classApplied || '', previousSchool: b.previousSchool || '',
-            parentName: b.parentName || '', contactPhone: b.contactPhone, contactEmail: b.contactEmail || '',
-            address: b.address || '', notes: b.notes || '',
+            classApplied: b.classApplied || '', boarding: b.boarding || '',
+            studentPhone: b.studentPhone || '', studentEmail: b.studentEmail || '',
+            birthCertNo: b.birthCertNo || '', upi: b.upi || '', shaNumber: b.shaNumber || '', placeOfBirth: b.placeOfBirth || '',
+            nationality: b.nationality || '', religion: b.religion || '', bloodGroup: b.bloodGroup || '',
+            orphanStatus: b.orphanStatus || '', identificationMark: b.identificationMark || '', totalSiblings: b.totalSiblings || '', cast: b.cast || '', osc: b.osc || '',
+            indexNumber: b.indexNumber || '', kcpeIndex: b.kcpeIndex || '', kcpeScore: b.kcpeScore || '', kcpeYear: b.kcpeYear || '', previousBoardRollNo: b.previousBoardRollNo || '',
+            previousSchool: b.previousSchool || '', previousSchoolAddress: b.previousSchoolAddress || '',
+            previousSchoolClass: b.previousSchoolClass || '', previousSchoolYear: b.previousSchoolYear || '',
+            county: b.county || '', address: b.address || '', transportZone: b.transportZone || '', disease: b.disease || '',
+            parentName: b.parentName || '', parentRelation: b.parentRelation || '', parentNationalId: b.parentNationalId || '', parentOccupation: b.parentOccupation || '',
+            contactPhone: b.contactPhone, contactEmail: b.contactEmail || '',
+            fatherName: b.fatherName || '', fatherNationalId: b.fatherNationalId || '', fatherPhone: b.fatherPhone || '', fatherEmail: b.fatherEmail || '', fatherOccupation: b.fatherOccupation || '', fatherEducation: b.fatherEducation || '', fatherProfession: b.fatherProfession || '', fatherIncome: b.fatherIncome || '',
+            motherName: b.motherName || '', motherNationalId: b.motherNationalId || '', motherPhone: b.motherPhone || '', motherEmail: b.motherEmail || '', motherOccupation: b.motherOccupation || '', motherEducation: b.motherEducation || '', motherProfession: b.motherProfession || '', motherIncome: b.motherIncome || '',
+            guardianName: b.guardianName || '', guardianRelation: b.guardianRelation || '', guardianNationalId: b.guardianNationalId || '', guardianPhone: b.guardianPhone || '', guardianEmail: b.guardianEmail || '', guardianOccupation: b.guardianOccupation || '',
+            parents: Array.isArray(b.parents) ? b.parents : [],
+            notes: b.notes || '',
+            photoName: b.photoName || '', avatar: b.photo || '',
             documentName: b.documentName || '', document: b.document || '', // base64 image/pdf
             status: 'Pending', source: 'public', createdAt: new Date(),
         };

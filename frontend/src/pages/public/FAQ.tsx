@@ -35,7 +35,7 @@ const categories: { key: string; label: string; sub: string; icon: any; faqs: QA
 function Accordion({ q, a }: QA) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="bg-white rounded-xl border border-slate-100">
+    <div className="sc-faq-accordion rounded-xl border">
       <button onClick={() => setOpen(o => !o)} className="w-full flex items-center justify-between gap-4 text-left px-5 py-4">
         <span className="font-bold text-sm" style={{ color: NAVY }}>{q}</span>
         <ChevronDown className={`w-4 h-4 flex-shrink-0 transition-transform ${open ? "rotate-180" : ""}`} style={{ color: TEAL }} />
@@ -52,7 +52,7 @@ export default function FAQ() {
   const shownCats = q ? categories : categories;
 
   return (
-    <div className="min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
+    <div className="sc-public-page min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
       <MarketingNav />
 
       {/* Hero + search */}

@@ -91,9 +91,15 @@ export default function AppSidebar() {
       queryFn: async () => { try { return (await api.get("/requests/notifications/count")).data || { inbox: 0, unread: 0 }; } catch { return { inbox: 0, unread: 0 }; } },
       refetchInterval: 30000,
   });
+  const { data: newAdmissions = 0 } = useQuery({
+      queryKey: ["admissions_pending_count"],
+      queryFn: async () => { try { return Number((await api.get("/admissions/pending-count")).data?.count) || 0; } catch { return 0; } },
+      refetchInterval: 30000,
+  });
   const badgeFor = (path: string): number =>
       path === "/tsc/leave" ? (pendingLeave || 0)
       : path === "/requests/inbox" ? (reqCount?.inbox || 0)
+      : path === "/students/admissions" ? newAdmissions
       : 0;
 
   const isDark = theme?.sidebarBackground === "dark";

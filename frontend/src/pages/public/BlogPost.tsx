@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, ArrowLeft, Link2, Check } from "lucide-react";
-import { MarketingNav, MarketingFooter, HeroBackdrop, PURPLE, NAVY } from "./MarketingChrome";
+import { MarketingNav, MarketingFooter, PURPLE, NAVY } from "./MarketingChrome";
 import { blogPublic } from "@/lib/blogApi";
 import { applySeo, absUrl, isIndexableHost, SITE_URL } from "@/seo/seo";
 
@@ -76,7 +76,7 @@ export default function BlogPost() {
   const post = data?.post;
 
   return (
-    <div className="min-h-screen bg-white text-slate-800 font-sans">
+    <div className="sc-public-page min-h-screen bg-white text-slate-800 font-sans">
       {/* reading progress */}
       <div className="fixed top-0 left-0 h-1 z-[60]" style={{ width: `${progress}%`, background: PURPLE }} />
       <MarketingNav />
@@ -91,14 +91,13 @@ export default function BlogPost() {
       ) : (
         <>
           {/* Header */}
-          <section className="relative overflow-hidden text-white">
-            <HeroBackdrop />
-            <div className="max-w-3xl mx-auto px-6 py-16 relative">
-              <Link to="/blogs" className="inline-flex items-center gap-1.5 text-sm font-bold text-white/80 mb-6"><ArrowLeft className="w-4 h-4" /> All articles</Link>
-              {post.category && <p className="text-xs font-black uppercase tracking-widest text-white/70 mb-3">{post.category}</p>}
+          <section className="sc-blog-post-hero">
+            <div className="max-w-3xl mx-auto px-6 py-16">
+              <Link to="/blogs" className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-600 mb-6"><ArrowLeft className="w-4 h-4" /> All articles</Link>
+              {post.category && <p className="text-xs font-black uppercase tracking-widest mb-3" style={{ color: PURPLE }}>{post.category}</p>}
               <h1 className="text-3xl md:text-5xl font-black leading-tight mb-4">{post.title}</h1>
-              {post.subtitle && <p className="text-white/80 text-xl mb-5">{post.subtitle}</p>}
-              <p className="text-white/70 text-sm flex flex-wrap items-center gap-x-4 gap-y-1">
+              {post.subtitle && <p className="text-slate-600 text-xl mb-5">{post.subtitle}</p>}
+              <p className="text-slate-500 text-sm flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span>By {post.author || "ShuleCloud"}</span>
                 <span>{fmt(post.publishAt || post.createdAt)}</span>
                 <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {post.readingTime || 1} min read</span>

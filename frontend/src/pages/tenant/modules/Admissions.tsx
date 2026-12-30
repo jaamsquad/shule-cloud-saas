@@ -45,8 +45,8 @@ export default function Admissions() {
     });
 
     const { data: classes = [] } = useQuery({
-        queryKey: ["classes"],
-        queryFn: async () => { const r = await api.get("/classes"); return Array.isArray(r.data) ? r.data : []; },
+        queryKey: ["admissions_v2_classes"],
+        queryFn: async () => { const r = await api.get("/v2/classes"); return Array.isArray(r.data) ? r.data : []; },
     });
 
     // ── Mutations ─────────────────────────────────────────────────────────
@@ -57,6 +57,7 @@ export default function Admissions() {
         },
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: ["admissions"] });
+            qc.invalidateQueries({ queryKey: ["admissions_pending_count"] });
             toast.success(editId ? "Application updated" : "Application submitted successfully");
             setShowModal(false); setForm(empty); setEditId(null); setStep(1);
         },
@@ -65,16 +66,19 @@ export default function Admissions() {
 
     const delMut = useMutation({
         mutationFn: (id: string) => api.delete(`/admissions/${id}`),
-        onSuccess: () => { qc.invalidateQueries({ queryKey: ["admissions"] }); toast.success("Record removed"); setConfirmDelete(null); },
+        onSuccess: () => { qc.invalidateQueries({ queryKey: ["admissions"] }); qc.invalidateQueries({ queryKey: ["admissions_pending_count"] }); toast.success("Record removed"); setConfirmDelete(null); },
     });
 
     const statusMut = useMutation({
         mutationFn: ({ id, status }: { id: string; status: string }) => api.patch(`/admissions/${id}`, { status }),
-        onSuccess: () => { qc.invalidateQueries({ queryKey: ["admissions"] }); },
+        onSuccess: () => { qc.invalidateQueries({ queryKey: ["admissions"] }); qc.invalidateQueries({ queryKey: ["admissions_pending_count"] }); },
     });
 
     // ── Filtering ─────────────────────────────────────────────────────────
-    const filtered = admissions.filter((a: any) => {
+    const filtered = [...admissions].sort((a: any, b: any) => {
+        const time = (item: any) => new Date(item.createdAt || item.applicationDate || 0).getTime() || 0;
+        return time(b) - time(a);
+    }).filter((a: any) => {
         const name = (a.applicantName || `${a.firstName || ""} ${a.lastName || ""}`).toLowerCase();
         const mQ = !search || name.includes(search.toLowerCase()) || (a.admissionNumber || a.applicationNo || "").toLowerCase().includes(search.toLowerCase());
         const mS = statusFilter === "All" || a.status === statusFilter;
@@ -309,7 +313,7 @@ export default function Admissions() {
                                         <div className="absolute -top-3 left-4 bg-slate-800 text-white text-[8px] px-2 py-0.5 rounded-full font-black tracking-widest z-10 uppercase">Class Applied</div>
                                         <select value={form.classApplied} onChange={e => setForm({ ...form, classApplied: e.target.value })} className="w-full h-11 px-4 bg-slate-50 border border-slate-100 rounded-xl focus:outline-none focus:border-[#5C67F2] text-xs font-bold text-slate-700">
                                             <option value="">— Select Class —</option>
-                                            {classes.map((c: any) => <option key={c._id} value={c.levelName || c.className || c.name}>{c.levelName || c.className || c.name}</option>)}
+                                            {classes.map((c: any) => <option key={c._id} value={c.name || c.levelName}>{c.name || c.levelName}</option>)}
                                         </select>
                                     </div>
                                     <div className="relative">

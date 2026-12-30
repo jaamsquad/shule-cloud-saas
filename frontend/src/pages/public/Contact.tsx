@@ -33,7 +33,7 @@ export default function Contact() {
   const field = "w-full h-11 px-4 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#158066]";
 
   return (
-    <div className="min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
+    <div className="sc-public-page min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
       <MarketingNav />
 
       {/* Hero */}
@@ -93,9 +93,11 @@ export default function Contact() {
 
       {/* Trusted-by */}
       <section className="bg-white border-y border-slate-100 py-14 text-center">
-        <h2 className="text-2xl font-black mb-8" style={{ fontFamily: "'Poppins', sans-serif" }}>Trusted by 500+ Educational Institutions</h2>
-        <div className="max-w-4xl mx-auto px-6 flex flex-wrap items-center justify-center gap-4">
-          {[0, 1, 2, 3, 4].map(i => <div key={i} className="h-10 w-28 rounded-lg" style={{ background: MINT_SOFT }} />)}
+        <h2 className="text-2xl font-black mb-8" style={{ fontFamily: "'Poppins', sans-serif" }}>Built for the way schools work</h2>
+        <div className="max-w-4xl mx-auto px-6 flex flex-wrap items-center justify-center gap-3">
+          {["CBC & 8-4-4 academics", "Parent and student portals", "Fees and M-PESA", "Attendance and communication"].map(label => (
+            <span key={label} className="px-5 py-3 rounded-full text-sm font-bold" style={{ color: NAVY, background: MINT_SOFT }}>{label}</span>
+          ))}
         </div>
       </section>
 

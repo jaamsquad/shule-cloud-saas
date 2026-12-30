@@ -414,7 +414,7 @@ import AdminWallets from "./pages/tenant/modules/wallet/AdminWallets";
 import DomainSettings from "./pages/tenant/modules/settings/DomainSettings";
 import OrganizationSetup from "./pages/tenant/modules/settings/OrganizationSetup";
 import DepartmentManagement from "./pages/tenant/modules/departments/Departments";
-import CurriculumSettings from "./pages/tenant/modules/academics-v2/CurriculumSettings";
+// import CurriculumSettings from "./pages/tenant/modules/academics-v2/CurriculumSettings";
 import BlankForms from "./pages/tenant/modules/forms/BlankForms";
 import CreateRequest from "./pages/tenant/modules/requests/CreateRequest";
 import RequestDetail from "./pages/tenant/modules/requests/RequestDetail";

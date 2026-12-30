@@ -1,3 +1,4 @@
-// Backend API origin. Override with VITE_API_URL at build time for other
-// environments; defaults to the production API.
-export const API_ORIGIN = (import.meta.env.VITE_API_URL as string) || "https://api.shulecloud.com";
+// Use the local Vite proxy during development and the hosted API in production,
+// unless an environment-specific origin is configured.
+const configuredApiOrigin = import.meta.env.VITE_API_URL as string | undefined;
+export const API_ORIGIN = configuredApiOrigin || (import.meta.env.DEV ? "" : "https://api.shulecloud.com");

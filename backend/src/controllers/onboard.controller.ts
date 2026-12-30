@@ -78,14 +78,42 @@ export const checkSubdomain = async (req: Request, res: Response) => {
     }
 };
 
+/** Public, non-sensitive choices shown on the school signup form. */
+export const getRegistrationOptions = async (_req: Request, res: Response) => {
+    try {
+        const plans = await getDb().collection('Plan')
+            .find({ isActive: { $ne: false } })
+            .sort({ price: 1 })
+            .toArray();
+        return res.json({ plans: plans.map((plan: any) => ({
+            id: String(plan._id),
+            name: String(plan.name || 'School plan'),
+            description: String(plan.description || ''),
+            price: Number(plan.price ?? plan.priceMonthly) || 0,
+            billingCycle: String(plan.billingCycle || 'monthly'),
+        })) });
+    } catch (e: any) {
+        return res.status(500).json({ message: e.message || 'Could not load registration options' });
+    }
+};
+
 export const registerTenant = async (req: Request, res: Response) => {
-    const { schoolName, subdomain, planId, adminName, adminEmail, adminPhone, password } = req.body;
+    const {
+        schoolName, subdomain, planId, adminName, adminEmail, adminPhone, password,
+        schoolEmail, schoolPhone, joinAs, lookingFor, educationLevel, curriculum,
+        ownership, county, taxPin, referralCode,
+    } = req.body || {};
 
     try {
         const db = getDb();
 
+        if (!String(schoolName || '').trim() || !String(subdomain || '').trim() || !String(adminName || '').trim() || !String(adminEmail || '').trim() || !String(adminPhone || '').trim() || !String(password || '')) {
+            return res.status(400).json({ message: 'School name, subdomain and your name, email, phone and password are required' });
+        }
+
         // 1. Basic checks — subdomain and email must be unique across the platform.
-        const existing = await db.collection('Tenant').findOne({ subdomain: subdomain.toLowerCase() });
+        const cleanSubdomainInput = String(subdomain).trim().toLowerCase();
+        const existing = await db.collection('Tenant').findOne({ subdomain: cleanSubdomainInput });
         if (existing) return res.status(409).json({ message: 'Subdomain already taken' });
 
         const emailLc = String(adminEmail || '').trim().toLowerCase();
@@ -99,7 +127,9 @@ export const registerTenant = async (req: Request, res: Response) => {
         // 2. Fetch or Create plan
         let plan;
         if (planId) {
-            plan = await db.collection('Plan').findOne({ _id: new ObjectId(planId) });
+            if (!ObjectId.isValid(String(planId))) return res.status(400).json({ message: 'Choose an available subscription package' });
+            plan = await db.collection('Plan').findOne({ _id: new ObjectId(String(planId)), isActive: { $ne: false } });
+            if (!plan) return res.status(400).json({ message: 'That subscription package is no longer available. Refresh and choose another.' });
         } else {
             plan = await db.collection('Plan').findOne({ name: 'Basic' });
         }
@@ -122,19 +152,29 @@ export const registerTenant = async (req: Request, res: Response) => {
         // 3. Create Tenant — PENDING review. Email must be OTP-verified, then the
         // school activates with a code issued by the owner. databaseName is stamped
         // now so DB-per-tenant isolation works the moment they're activated.
-        const cleanSubdomain = subdomain.toLowerCase().trim();
+        const cleanSubdomain = cleanSubdomainInput;
         const databaseName   = subdomainToDbName(cleanSubdomain);
         const emailOtp = sixDigit();
         const code = activationCode();
         const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
         const shulecloudId = await generateUniqueSchoolId(db);
         const tenantResult = await db.collection('Tenant').insertOne({
-            name: schoolName,
+            name: String(schoolName).trim(),
             subdomain: cleanSubdomain,
             shulecloudId,
             databaseName,
-            contactEmail: adminEmail,
-            contactPhone: adminPhone,
+            contactEmail: String(adminEmail).trim().toLowerCase(),
+            contactPhone: String(adminPhone).trim(),
+            schoolEmail: String(schoolEmail || '').trim().toLowerCase(),
+            schoolPhone: String(schoolPhone || '').trim(),
+            joinAs: String(joinAs || 'School').trim(),
+            lookingFor: String(lookingFor || '').trim(),
+            educationLevel: String(educationLevel || '').trim(),
+            curriculum: String(curriculum || '').trim(),
+            ownership: String(ownership || '').trim(),
+            county: String(county || '').trim(),
+            taxPin: String(taxPin || '').trim().toUpperCase(),
+            referralCode: String(referralCode || '').trim(),
             status: 'pending',          // awaiting email verification + owner activation
             emailVerified: false,
             emailOtp, otpExpiresAt,
@@ -147,7 +187,7 @@ export const registerTenant = async (req: Request, res: Response) => {
         // Create Domain
         await db.collection('TenantDomain').insertOne({
             tenantId: tenantId,
-            domain: subdomain.toLowerCase(),
+            domain: cleanSubdomain,
             isPrimary: true
         });
 

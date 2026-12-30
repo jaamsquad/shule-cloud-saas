@@ -123,15 +123,20 @@ export const createPlan = async (req: Request, res: Response) => {
     if (!guard(req, res, 'plans.manage')) return;
     try {
         const db = getDb();
-        const { name, price, maxStudents, modules, description, isActive, durationDays, graceDays, billingCycle } = req.body || {};
+        const { name, price, priceMonthly, maxStudents, modules, moduleToggles, description, isActive, durationDays, graceDays, billingCycle } = req.body || {};
         if (!name) return res.status(400).json({ message: 'Plan name is required' });
         const cycle = cycleOf({ billingCycle });
+        const toggles = moduleToggles && typeof moduleToggles === 'object' && !Array.isArray(moduleToggles) ? moduleToggles : {};
+        const enabledModules = Array.isArray(modules)
+            ? modules
+            : Object.entries(toggles).filter(([, enabled]) => Boolean(enabled)).map(([module]) => module);
         const doc = {
             name: String(name).trim(),
-            price: Number(price) || 0,                                    // per billing cycle
+            price: Number(price ?? priceMonthly) || 0,                    // per billing cycle
             billingCycle: cycle,
             limits: { maxStudents: maxStudents === '' || maxStudents == null ? null : Number(maxStudents) },
-            modules: Array.isArray(modules) ? modules : [],
+            modules: enabledModules,
+            ...(Object.keys(toggles).length ? { moduleToggles: toggles } : {}),
             description: description || '',
             durationDays: Number(durationDays) > 0 ? Number(durationDays) : CYCLES[cycle].days,   // billing period length
             graceDays: Number(graceDays) >= 0 ? Number(graceDays) : 0,            // post-expiry grace
@@ -824,20 +829,38 @@ export const updateContactMessage = async (req: Request, res: Response) => {
 export const getPublicSettings = async (_req: Request, res: Response) => {
     try {
         const s = await getDb().collection('platform_settings').findOne({ key: 'public' });
-        return res.json({ registrationEnabled: s?.registrationEnabled !== false });
+        const clients = Array.isArray(s?.clients) ? s.clients
+            .filter((client: any) => client && typeof client.name === 'string' && typeof client.logo === 'string')
+            .map((client: any) => ({ id: String(client.id || ''), name: client.name, logo: client.logo })) : [];
+        return res.json({ registrationEnabled: s?.registrationEnabled !== false, clients });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
 };
 
 export const setPublicSettings = async (req: Request, res: Response) => {
-    if (!ownerClaims(req)) return res.status(401).json({ message: 'Unauthorized' });
+    const claims = ownerClaims(req);
+    if (!claims) return res.status(401).json({ message: 'Unauthorized' });
+    if (!['owner', 'super_owner'].includes(String(claims.role || '').toLowerCase())) return res.status(403).json({ message: 'Only an owner can change public site settings.' });
     try {
-        const { registrationEnabled } = req.body || {};
+        const body = req.body || {};
+        const changes: any = { updatedAt: new Date() };
+        if (body.registrationEnabled !== undefined) changes.registrationEnabled = !!body.registrationEnabled;
+        if (body.clients !== undefined) {
+            if (!Array.isArray(body.clients)) return res.status(400).json({ message: 'Clients must be a list.' });
+            if (body.clients.length > 40) return res.status(400).json({ message: 'You can add up to 40 clients.' });
+            changes.clients = body.clients.map((client: any) => ({
+                id: String(client?.id || '').slice(0, 100),
+                name: String(client?.name || '').trim().slice(0, 120),
+                logo: String(client?.logo || '').trim().slice(0, 2048),
+            })).filter((client: any) => client.name && client.logo && (/^https:\/\//i.test(client.logo) || /^\/uploads\/clients\/[a-z0-9._-]+$/i.test(client.logo)));
+            if (changes.clients.length !== body.clients.length) return res.status(400).json({ message: 'Each client needs a name and a valid HTTPS logo URL or uploaded logo.' });
+        }
+        if (Object.keys(changes).length === 1) return res.status(400).json({ message: 'No public settings were provided.' });
         await getDb().collection('platform_settings').updateOne(
             { key: 'public' },
-            { $set: { key: 'public', registrationEnabled: !!registrationEnabled, updatedAt: new Date() } },
+            { $set: { key: 'public', ...changes } },
             { upsert: true },
         );
-        return res.json({ ok: true, registrationEnabled: !!registrationEnabled });
+        return res.json({ ok: true, registrationEnabled: changes.registrationEnabled, clients: changes.clients });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
 };
 

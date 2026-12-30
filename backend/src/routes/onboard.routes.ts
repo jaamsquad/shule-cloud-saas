@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import { checkSubdomain, registerTenant, verifyEmailOtp, resendEmailOtp, activateTenant, registrationStatus } from '../controllers/onboard.controller';
+import { checkSubdomain, getRegistrationOptions, registerTenant, verifyEmailOtp, resendEmailOtp, activateTenant, registrationStatus } from '../controllers/onboard.controller';
 import { submitContactMessage, getPublicSettings } from '../controllers/owner.controller';
 
 const router = Router();
 
 router.get('/check-subdomain', checkSubdomain);
+router.get('/registration-options', getRegistrationOptions);
 router.post('/register-tenant', registerTenant);
 router.post('/verify-email', verifyEmailOtp);
 router.post('/resend-otp', resendEmailOtp);

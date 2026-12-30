@@ -23,7 +23,7 @@ const valueStyle = (tone: string) =>
 
 export default function About() {
   return (
-    <div className="min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
+    <div className="sc-public-page min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
       <MarketingNav />
 
       {/* Mission hero */}

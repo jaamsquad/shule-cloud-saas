@@ -984,6 +984,17 @@ const requireSchoolAdminForIntegrations = (req: Request, res: Response, next: Ne
     next();
 };
 
+// A small count endpoint keeps the sidebar badge fresh without downloading all
+// admission records on every page load.
+router.get('/admissions/pending-count', async (req, res) => {
+    try {
+        const count = await getRequestDb(req).collection('admissions').countDocuments({
+            status: { $in: ['Pending', 'pending', 'New', 'new', 'Awaiting Approval'] },
+        });
+        res.json({ count });
+    } catch (e: any) { res.status(500).json({ message: e.message || 'Could not count new applications' }); }
+});
+
 ['enrollments','transactions','invoices','classes','streams','sessions','levels','staff_subjects','chart_of_accounts','income','expenses','fee_particulars','fee_structures','periods','discount_types','discount_settings','fee_accounts','theme_settings','homework','weekdays','timetable_periods','rooms','timetables','timetable_slots','substitutions','constraints','transport_zones','buses','transport_settings','live_meetings','curriculum_frameworks','academic_resources','academic_assignments','lesson_plans','schemes_of_work','student_transfers','student_discipline','student_medical','student_documents','hostels','hostel_rooms','hostel_beds','hostel_allocations','hostel_attendance_records','hostel_fees','hostel_settings','announcements','sms_logs','email_logs','messages','message_threads','communication_settings','integration_settings','lms_courses','lms_lessons','lms_quizzes','lms_quiz_attempts','lms_enrollments','role_permissions','admissions','roles','stream_templates','grade_templates','curriculum_settings','report_card_generations','portal_requisitions','portal_clearances','portal_registrations','parents','notification_settings','communication_prefs','email_logs','whatsapp_logs','term_settings','term_breaks','term_holidays','term_activities','assets','attendance','audit_logs','login_logs','leave_requests','salary_payments','purchases','student_enrollments','library_members','library_books','library_issues','pos_products','pos_orders','transport_pickups','form_templates','mpesa_c2b_payments','accounting_journals'].forEach(col => {
     const mk = COLLECTION_MODULE[col];
     const integrationGuard = ['integration_settings', 'communication_settings'].includes(col)

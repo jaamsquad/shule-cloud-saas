@@ -28,7 +28,7 @@ export default function BlogList() {
   const pill = (on: boolean) => on ? { background: NAVY, color: "#fff" } : { background: "#fff", color: "#475569", border: "1px solid #e6eef3" };
 
   return (
-    <div className="min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
+    <div className="sc-public-page min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
       <MarketingNav />
 
       {/* Hero */}

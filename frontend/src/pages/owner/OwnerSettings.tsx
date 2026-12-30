@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Check, Power, Smartphone, AtSign, Video, FileText, X, MessageSquare } from "lucide-react";
+import { Loader2, Check, Power, Smartphone, AtSign, Video, FileText, X, MessageSquare, Plus, Trash2, Upload, Building2, Save } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import OwnerAiCard from "@/components/owner/OwnerAiCard";
 import OwnerCalendarCard from "@/components/owner/OwnerCalendarCard";
 
 const PRIMARY = "#534AB7";
+type PublicClient = { id: string; name: string; logo: string };
 
 // Read the owner role from the JWT to gate super-owner-only settings.
 const ownerRole = (): string => {
@@ -15,19 +16,50 @@ const ownerRole = (): string => {
 
 export default function OwnerSettings() {
     const qc = useQueryClient();
-    const isSuperOwner = ownerRole() === "super_owner";
+    const role = ownerRole();
+    const isSuperOwner = role === "super_owner";
+    const canManagePublicSite = role === "super_owner" || role === "owner";
 
     // Public school registration toggle
     const { data: settings } = useQuery({
         queryKey: ["owner_public_settings"],
         queryFn: async () => { try { return (await api.get("/owner/public-settings")).data; } catch { return { registrationEnabled: true }; } },
     });
+    const [clients, setClients] = useState<PublicClient[]>([]);
+    const [uploadingClient, setUploadingClient] = useState<string | null>(null);
+    useEffect(() => {
+        if (Array.isArray(settings?.clients)) setClients(settings.clients);
+    }, [settings?.clients]);
     const toggleReg = useMutation({
         mutationFn: async (enabled: boolean) => api.post("/owner/public-settings", { registrationEnabled: enabled }),
         onSuccess: () => { toast.success("Saved"); qc.invalidateQueries({ queryKey: ["owner_public_settings"] }); },
         onError: (e: any) => toast.error(e.response?.data?.message || "Failed"),
     });
     const regOn = settings?.registrationEnabled !== false;
+    const saveClients = useMutation({
+        mutationFn: async () => api.post("/owner/public-settings", { clients }),
+        onSuccess: () => {
+            toast.success("Homepage clients saved");
+            qc.invalidateQueries({ queryKey: ["owner_public_settings"] });
+            qc.invalidateQueries({ queryKey: ["public-site-settings"] });
+        },
+        onError: (e: any) => toast.error(e.response?.data?.message || "Could not save homepage clients"),
+    });
+    const uploadClientLogo = async (id: string, file?: File) => {
+        if (!file) return;
+        const form = new FormData();
+        form.append("file", file);
+        setUploadingClient(id);
+        try {
+            const { data } = await api.post("/owner/public-settings/client-logo", form);
+            setClients(current => current.map(client => client.id === id ? { ...client, logo: data.url } : client));
+            toast.success("Client logo uploaded");
+        } catch (e: any) {
+            toast.error(e.response?.data?.message || "Could not upload client logo");
+        } finally {
+            setUploadingClient(null);
+        }
+    };
 
     // Platform M-PESA (Daraja) for subscription billing
     const { data: mpesa } = useQuery({
@@ -128,6 +160,7 @@ export default function OwnerSettings() {
             <OwnerCalendarCard />
 
             {/* Public registration toggle */}
+            {canManagePublicSite && <>
             <div className="bg-white rounded-xl p-5 flex items-center justify-between" style={{ border: "0.5px solid #e5e7eb" }}>
                 <div>
                     <h3 className="text-sm font-black text-slate-800 flex items-center gap-2"><Power className="w-4 h-4" style={{ color: PRIMARY }} /> Public School Registration</h3>
@@ -139,6 +172,59 @@ export default function OwnerSettings() {
                     {regOn ? "Enabled" : "Disabled"}
                 </button>
             </div>
+
+            <div className="bg-white rounded-xl p-5 space-y-4" style={{ border: "0.5px solid #e5e7eb" }}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h3 className="text-sm font-black text-slate-800 flex items-center gap-2"><Building2 className="w-4 h-4" style={{ color: PRIMARY }} /> Homepage Clients</h3>
+                        <p className="text-xs text-slate-500 mt-1">Add the institutions you want featured. These replace the sample client logos on the public homepage.</p>
+                    </div>
+                    <button type="button" onClick={() => setClients(current => [...current, { id: `client-${Date.now()}`, name: "", logo: "" }])}
+                        disabled={clients.length >= 40} className="h-9 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 border border-slate-200 text-slate-700 disabled:opacity-50">
+                        <Plus className="w-3.5 h-3.5" /> Add client
+                    </button>
+                </div>
+
+                {clients.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 py-7 text-center text-xs text-slate-500">No homepage clients added yet.</div>
+                ) : (
+                    <div className="space-y-3">
+                        {clients.map((client, index) => (
+                            <div key={client.id || index} className="grid grid-cols-1 sm:grid-cols-[88px_minmax(0,1fr)_auto] gap-3 items-center rounded-xl border border-slate-100 bg-slate-50/60 p-3">
+                                <div className="h-[72px] rounded-lg border border-slate-200 bg-white flex items-center justify-center overflow-hidden">
+                                    {client.logo ? <img src={client.logo} alt={`${client.name || "Client"} logo preview`} className="w-full h-full object-contain p-2" /> : <Building2 className="w-6 h-6 text-slate-300" />}
+                                </div>
+                                <div className="min-w-0 space-y-2">
+                                    <input value={client.name} onChange={e => setClients(current => current.map(item => item.id === client.id ? { ...item, name: e.target.value } : item))}
+                                        placeholder="Client or school name" maxLength={120} className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm outline-none focus:border-violet-400" />
+                                    <input value={client.logo} onChange={e => setClients(current => current.map(item => item.id === client.id ? { ...item, logo: e.target.value } : item))}
+                                        placeholder="Logo URL or upload an image" maxLength={2048} className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs outline-none focus:border-violet-400" />
+                                </div>
+                                <div className="flex sm:flex-col gap-2 justify-end">
+                                    <label className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-600 flex items-center justify-center gap-1.5 cursor-pointer hover:border-violet-300">
+                                        {uploadingClient === client.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                                        <span>{uploadingClient === client.id ? "Uploading" : "Upload logo"}</span>
+                                        <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={uploadingClient === client.id}
+                                            onChange={e => { void uploadClientLogo(client.id, e.target.files?.[0]); e.currentTarget.value = ""; }} />
+                                    </label>
+                                    <button type="button" onClick={() => setClients(current => current.filter(item => item.id !== client.id))}
+                                        className="h-9 px-3 rounded-lg border border-red-100 bg-white text-xs font-bold text-red-600 flex items-center justify-center gap-1.5">
+                                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+                <div className="flex justify-end">
+                    <button type="button" onClick={() => saveClients.mutate()} disabled={saveClients.isPending || clients.some(client => !client.name.trim() || !client.logo.trim())}
+                        className="h-9 px-4 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 disabled:opacity-50" style={{ background: PRIMARY }}>
+                        {saveClients.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        Save clients
+                    </button>
+                </div>
+            </div>
+            </>}
 
             {/* Platform M-PESA (Daraja) */}
             <div className="bg-white rounded-xl p-5" style={{ border: "0.5px solid #e5e7eb" }}>

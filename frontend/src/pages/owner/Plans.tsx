@@ -42,7 +42,16 @@ export default function OwnerPlans() {
     });
 
     const createMutation = useMutation({
-        mutationFn: (data: any) => api.post("/owner/plans", data),
+        mutationFn: (data: any) => api.post("/owner/plans", {
+            name: data.name,
+            description: data.description,
+            price: Number(data.priceMonthly) || 0,
+            billingCycle: data.billingCycle,
+            maxStudents: data.maxStudents,
+            modules: Object.entries(data.moduleToggles || {}).filter(([, enabled]) => enabled).map(([module]) => module),
+            moduleToggles: data.moduleToggles,
+            isActive: true,
+        }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["owner-plans"] });
             toast.success("New platform tier deployed");
@@ -146,11 +155,11 @@ export default function OwnerPlans() {
                         No subscription plans found. Start by creating the initial tiers.
                     </div>
                 ) : plans.map((p: any) => (
-                    <Card key={p.id} className="shadow-premium group hover:border-primary/50 transition-all">
+                    <Card key={p.id || p._id} className="shadow-premium group hover:border-primary/50 transition-all">
                         <CardHeader className="relative">
                             <div className="absolute top-4 right-4 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                 <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-primary"><Edit2 className="w-4 h-4" /></Button>
-                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => deleteMutation.mutate(p.id)}><Trash2 className="w-4 h-4" /></Button>
+                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => deleteMutation.mutate(p.id || p._id)}><Trash2 className="w-4 h-4" /></Button>
                             </div>
                             <Badge className="w-fit mb-2 gradient-primary rounded-sm font-mono tracking-widest text-[10px] py-0 px-1.5 border-none shadow-sm">
                                 KES {(Number(p.priceMonthly ?? p.price ?? 0)).toLocaleString()}{({ yearly: "/YR", annually: "/YR", termly: "/TERM" } as Record<string, string>)[p.billingCycle] || "/MO"}
@@ -168,7 +177,7 @@ export default function OwnerPlans() {
                                     </div>
                                     <div>
                                         <p className="text-[10px] text-muted-foreground uppercase tracking-widest leading-none mb-1">Students</p>
-                                        <p className="text-sm font-bold">{p.maxStudents?.toLocaleString() || "UNLIMITED"}</p>
+                                        <p className="text-sm font-bold">{(p.maxStudents ?? p.limits?.maxStudents)?.toLocaleString() || "UNLIMITED"}</p>
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-2.5">

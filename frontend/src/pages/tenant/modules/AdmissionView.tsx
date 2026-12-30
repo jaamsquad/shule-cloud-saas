@@ -38,7 +38,7 @@ export default function AdmissionView() {
     const [enrollOpen, setEnrollOpen] = useState(false);
     const [enroll, setEnroll] = useState({ cls: "", reg: "", date: new Date().toISOString().slice(0, 10), letter: true });
 
-    const refresh = () => { qc.invalidateQueries({ queryKey: ["admission", id] }); qc.invalidateQueries({ queryKey: ["admissions"] }); };
+    const refresh = () => { qc.invalidateQueries({ queryKey: ["admission", id] }); qc.invalidateQueries({ queryKey: ["admissions"] }); qc.invalidateQueries({ queryKey: ["admissions_pending_count"] }); };
     const patch = useMutation({ mutationFn: (p: any) => api.patch(`/admissions/${id}`, p), onSuccess: refresh, onError: (e: any) => toast.error(e.response?.data?.message || "Could not update the application") });
 
     // Class options: each created class, then its streams
@@ -104,8 +104,18 @@ export default function AdmissionView() {
             const student: any = {
                 studentName: a.name, firstName: a.firstName, lastName: a.lastName, gender: a.gender, dob: a.dob, address: a.address, previousSchool: a.previousSchool,
                 registrationNo: reg, admissionDate: enroll.date, ...link,
+                boarding: a.boarding, phone: a.studentPhone, email: a.studentEmail,
+                birthCertNo: a.birthCertNo, upi: a.upi, shaNumber: a.shaNumber, placeOfBirth: a.placeOfBirth,
+                nationality: a.nationality, religion: a.religion, bloodGroup: a.bloodGroup, orphanStatus: a.orphanStatus, cast: a.cast, osc: a.osc,
+                indexNumber: a.indexNumber, kcpeIndex: a.kcpeIndex, kcpeScore: a.kcpeScore, kcpeYear: a.kcpeYear, previousBoardRollNo: a.previousBoardRollNo,
+                identificationMark: a.identificationMark, totalSiblings: a.totalSiblings, county: a.county, transportZone: a.transportZone, disease: a.disease,
+                previousSchoolAddress: a.previousSchoolAddress, previousSchoolClass: a.previousSchoolClass, previousSchoolYear: a.previousSchoolYear,
                 parentName: a.parentName, parentPhone: a.phone, parentEmail: a.email,
-                ...(rel === "mother" ? { motherName: a.parentName, motherPhone: a.phone, motherEmail: a.email } : rel === "father" || !rel ? { fatherName: a.parentName, fatherPhone: a.phone, fatherEmail: a.email } : { guardianName: a.parentName, guardianPhone: a.phone, guardianEmail: a.email }),
+                parentRelation: a.relation, parentNationalId: raw?.parentNationalId || "", parentOccupation: raw?.parentOccupation || "",
+                fatherName: raw?.fatherName || (rel === "father" ? a.parentName : ""), fatherNationalId: raw?.fatherNationalId || (rel === "father" ? raw?.parentNationalId : ""), fatherPhone: raw?.fatherPhone || (rel === "father" ? a.phone : ""), fatherEmail: raw?.fatherEmail || (rel === "father" ? a.email : ""), fatherOccupation: raw?.fatherOccupation || (rel === "father" ? raw?.parentOccupation : ""), fatherEducation: raw?.fatherEducation || "", fatherProfession: raw?.fatherProfession || "", fatherIncome: raw?.fatherIncome || "",
+                motherName: raw?.motherName || (rel === "mother" ? a.parentName : ""), motherNationalId: raw?.motherNationalId || (rel === "mother" ? raw?.parentNationalId : ""), motherPhone: raw?.motherPhone || (rel === "mother" ? a.phone : ""), motherEmail: raw?.motherEmail || (rel === "mother" ? a.email : ""), motherOccupation: raw?.motherOccupation || (rel === "mother" ? raw?.parentOccupation : ""), motherEducation: raw?.motherEducation || "", motherProfession: raw?.motherProfession || "", motherIncome: raw?.motherIncome || "",
+                guardianName: raw?.guardianName || (!rel || (rel !== "father" && rel !== "mother") ? a.parentName : ""), guardianRelation: raw?.guardianRelation || (!rel || (rel !== "father" && rel !== "mother") ? a.relation : ""), guardianNationalId: raw?.guardianNationalId || (!rel || (rel !== "father" && rel !== "mother") ? raw?.parentNationalId : ""), guardianPhone: raw?.guardianPhone || (!rel || (rel !== "father" && rel !== "mother") ? a.phone : ""), guardianEmail: raw?.guardianEmail || (!rel || (rel !== "father" && rel !== "mother") ? a.email : ""), guardianOccupation: raw?.guardianOccupation || (!rel || (rel !== "father" && rel !== "mother") ? raw?.parentOccupation : ""),
+                parents: raw?.parents || [], avatar: raw?.avatar || "",
             };
             if (reg) { student.portalUsername = reg; student.portalPassword = `shule@${reg.replace(/[^a-zA-Z0-9]/g, "").toLowerCase()}`; student.credentialsGenerated = true; student.lastPasswordReset = new Date().toISOString(); }
             const r = await api.post("/students", student);
@@ -147,7 +157,7 @@ export default function AdmissionView() {
 
             <div className="max-w-5xl mx-auto px-6 pt-8 space-y-6">
                 <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 flex flex-wrap items-center gap-5">
-                    <div className={`w-16 h-16 rounded-2xl flex items-center justify-center font-black text-xl ${a.gender === "Female" ? "bg-pink-100 text-pink-600" : "bg-indigo-100 text-indigo-600"}`}>{initials}</div>
+                    <div className={`w-16 h-16 rounded-2xl overflow-hidden flex items-center justify-center font-black text-xl ${a.gender === "Female" ? "bg-pink-100 text-pink-600" : "bg-indigo-100 text-indigo-600"}`}>{raw?.avatar ? <img src={raw.avatar} alt={a.name} className="w-full h-full object-cover" /> : initials}</div>
                     <div className="flex-1 min-w-[220px]">
                         <h1 className="text-2xl font-black text-slate-900">{a.name}</h1>
                         <div className="flex flex-wrap items-center gap-2 mt-1.5">
@@ -176,12 +186,37 @@ export default function AdmissionView() {
                     <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
                         <h3 className="text-[11px] font-black uppercase tracking-widest text-[#5C67F2] mb-2">Applicant</h3>
                         <Field label="Full name" value={a.name} /><Field icon={Calendar} label="Date of birth" value={a.dob ? fmt(a.dob) : ""} /><Field label="Gender" value={a.gender} />
-                        <Field icon={BookOpen} label="Class applied for" value={a.classApplied} /><Field icon={GraduationCap} label="Previous school" value={a.previousSchool} />
+                        <Field icon={BookOpen} label="Class applied for" value={a.classApplied} /><Field label="Residence" value={a.boarding} />
+                        <Field label="Student phone" value={a.studentPhone} /><Field label="Student email" value={a.studentEmail} />
+                        <Field label="Birth certificate no." value={a.birthCertNo} /><Field label="NEMIS UPI" value={a.upi} /><Field label="SHA number" value={a.shaNumber} />
+                        <Field label="Place of birth" value={a.placeOfBirth} /><Field label="Nationality" value={a.nationality} /><Field label="Religion" value={a.religion} />
+                        <Field label="Blood group" value={a.bloodGroup} /><Field label="Orphan status" value={a.orphanStatus} /><Field label="Identification mark" value={a.identificationMark} />
+                        <Field label="Total siblings" value={a.totalSiblings} /><Field label="Cast" value={a.cast} /><Field label="OSC" value={a.osc} />
+                        <Field label="KCSE / KJSEA index" value={a.indexNumber} /><Field label="KCPE / KPSEA index" value={a.kcpeIndex} /><Field label="KCPE / KPSEA score and year" value={[a.kcpeScore, a.kcpeYear].filter(Boolean).join(" · ")} />
+                        <Field label="Previous ID / board roll" value={a.previousBoardRollNo} /><Field label="Transport zone" value={a.transportZone} /><Field label="Health needs" value={a.disease} />
+                    </div>
+                    <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
+                        <h3 className="text-[11px] font-black uppercase tracking-widest text-[#5C67F2] mb-2">Residence and previous school</h3>
+                        <Field icon={MapPin} label="Home address" value={a.address} /><Field label="County" value={a.county} />
+                        <Field icon={GraduationCap} label="Previous school" value={a.previousSchool} /><Field label="Last class attended" value={a.previousSchoolClass} />
+                        <Field label="Year left" value={a.previousSchoolYear} /><Field label="Previous school location" value={a.previousSchoolAddress} />
                     </div>
                     <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
                         <h3 className="text-[11px] font-black uppercase tracking-widest text-[#5C67F2] mb-2">Parent / guardian</h3>
-                        <Field label="Name" value={a.parentName} />{a.relation && <Field label="Relation" value={a.relation} />}
-                        <Field icon={Phone} label="Phone" value={a.phone} /><Field icon={Mail} label="Email" value={a.email} /><Field icon={MapPin} label="Address" value={a.address} />
+                        <Field label="Primary contact" value={a.parentName} />{a.relation && <Field label="Relation" value={a.relation} />}
+                        <Field icon={Phone} label="Phone" value={a.phone} /><Field icon={Mail} label="Email" value={a.email} />
+                        <Field label="National ID" value={raw?.parentNationalId} /><Field label="Occupation" value={raw?.parentOccupation} />
+                    </div>
+                    <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
+                        <h3 className="text-[11px] font-black uppercase tracking-widest text-[#5C67F2] mb-2">Father, mother and guardian</h3>
+                        <Field label="Father" value={raw?.fatherName} /><Field label="Father phone" value={raw?.fatherPhone} /><Field label="Father email" value={raw?.fatherEmail} />
+                        <Field label="Father ID / occupation" value={[raw?.fatherNationalId, raw?.fatherOccupation].filter(Boolean).join(" · ")} />
+                        <Field label="Father education / profession" value={[raw?.fatherEducation, raw?.fatherProfession].filter(Boolean).join(" · ")} /><Field label="Father income" value={raw?.fatherIncome} />
+                        <Field label="Mother" value={raw?.motherName} /><Field label="Mother phone" value={raw?.motherPhone} /><Field label="Mother email" value={raw?.motherEmail} />
+                        <Field label="Mother ID / occupation" value={[raw?.motherNationalId, raw?.motherOccupation].filter(Boolean).join(" · ")} />
+                        <Field label="Mother education / profession" value={[raw?.motherEducation, raw?.motherProfession].filter(Boolean).join(" · ")} /><Field label="Mother income" value={raw?.motherIncome} />
+                        <Field label="Additional guardian" value={raw?.guardianName} /><Field label="Guardian relation" value={raw?.guardianRelation} />
+                        <Field label="Guardian phone / email" value={[raw?.guardianPhone, raw?.guardianEmail].filter(Boolean).join(" · ")} /><Field label="Guardian ID / occupation" value={[raw?.guardianNationalId, raw?.guardianOccupation].filter(Boolean).join(" · ")} />
                     </div>
                 </div>
 

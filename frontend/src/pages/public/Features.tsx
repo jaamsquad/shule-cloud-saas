@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { MarketingNav, MarketingFooter, IconChip, NAVY, NAVY_DEEP, TEAL, MINT, MINT_SOFT, PAGE_BG } from "./MarketingChrome";
 import { DemoModal } from "./DemoModal";
 import {
-  Users, GraduationCap, Banknote, CalendarCheck, ShieldCheck, ArrowRight, CheckCircle2, PlayCircle,
+  Users, GraduationCap, Banknote, CalendarCheck, ShieldCheck, ArrowRight, CheckCircle2,
 } from "lucide-react";
 
 // Grouped the way a head teacher thinks about running a school.
@@ -60,7 +60,7 @@ const groups: { area: string; icon: any; blurb: string; items: { title: string; 
 export default function Features() {
   const [demo, setDemo] = useState(false);
   return (
-    <div className="min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
+    <div className="sc-public-page min-h-screen font-sans" style={{ background: PAGE_BG, color: NAVY }}>
       <DemoModal open={demo} onClose={() => setDemo(false)} />
       <MarketingNav />
 
@@ -74,7 +74,7 @@ export default function Features() {
         </p>
         <div className="flex items-center justify-center gap-3 mt-7">
           <Link to="/register" className="inline-flex items-center gap-2 px-6 py-3 font-bold text-white rounded-lg" style={{ background: TEAL }}>Get Started Free <ArrowRight className="w-4 h-4" /></Link>
-          <button onClick={() => setDemo(true)} className="inline-flex items-center gap-2 px-6 py-3 font-bold rounded-lg border bg-white" style={{ color: NAVY, borderColor: "#d4dee6" }}><PlayCircle className="w-4 h-4" /> Watch Demo</button>
+          <button onClick={() => setDemo(true)} className="inline-flex items-center gap-2 px-6 py-3 font-bold rounded-lg border bg-white" style={{ color: NAVY, borderColor: "#d4dee6" }}><CalendarCheck className="w-4 h-4" /> Book a Demo</button>
         </div>
       </section>
 

@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import { getTenants, getPlans, createPlan, updatePlan, deletePlan, getRevenueReport, getBillingPayments, getOwnerStats, getOwnerRevenue, getSchoolsSummary, getOwnerRoles, listOwnerUsers, createOwnerUser, updateOwnerUser, deleteOwnerUser, getSchoolDetail, assignSchoolPlan, setSchoolPricing, setSchoolEmailMode, setSchoolStatus, updateSchool, resetSchoolPassword, resetOrgPassword, setSchoolModules, impersonateSchool, messageSchool, getOwnerAuditLogs, listContactMessages, updateContactMessage, getPublicSettings, setPublicSettings, getPlatformMpesa, setPlatformMpesa, getPlatformSmsPricing, setPlatformSmsPricing, getPlatformMeeting, setPlatformMeeting, testPlatformMeeting, getPlatformKra, setPlatformKra, testPlatformKra, listReminders, createReminder, updateReminder, deleteReminder, getCompanyEmail, setCompanyEmail, sendBroadcast, sendTenantNotification, listPlatformNotifications, getOwnerProfile, updateOwnerProfile, listOwnerContacts, sendOwnerToOwner } from '../controllers/owner.controller';
 
 const router = Router();
@@ -125,6 +129,34 @@ router.post('/schools/:id/apps', async (req, res) => {
 
 // ─── School sign-in security: 2FA policy + Google sign-in (owner / super_owner) ─
 const ownerOf = (req: any) => { try { return jwt.verify(String(req.headers.authorization || '').split(' ')[1], process.env.OWNER_JWT_SECRET || 'owner_secret') as any; } catch { return null; } };
+const CLIENT_LOGO_DIR = path.join(__dirname, '..', '..', 'uploads', 'clients');
+fs.mkdirSync(CLIENT_LOGO_DIR, { recursive: true });
+const clientLogoUpload = multer({
+    storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, CLIENT_LOGO_DIR),
+        filename: (_req, file, cb) => {
+            const ext = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
+            cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+        },
+    }),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => /^image\/(png|jpeg|webp)$/.test(file.mimetype) ? cb(null, true) : cb(new Error('Choose a PNG, JPG, or WebP logo.')),
+});
+router.post('/public-settings/client-logo', (req, res) => {
+    const claims = ownerOf(req);
+    if (!claims) return res.status(401).json({ message: 'Unauthorized' });
+    if (!['owner', 'super_owner'].includes(String(claims.role || '').toLowerCase())) return res.status(403).json({ message: 'Only an owner can upload client logos.' });
+    clientLogoUpload.single('file')(req, res, (err: any) => {
+        if (err) return res.status(400).json({ message: err.message || 'Logo upload failed.' });
+        const file = (req as any).file;
+        if (!file) return res.status(400).json({ message: 'Choose a logo image to upload.' });
+        const configuredOrigin = process.env.PUBLIC_API_URL;
+        const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+        const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+        const origin = configuredOrigin || `${forwardedProto}://${forwardedHost.split(',')[0].trim()}`;
+        return res.json({ url: `${origin.replace(/\/$/, '')}/uploads/clients/${file.filename}` });
+    });
+});
 router.get('/school-auth', async (req, res) => {
     const c = ownerOf(req); if (!c) return res.status(401).json({ message: 'Unauthorized' });
     try {
