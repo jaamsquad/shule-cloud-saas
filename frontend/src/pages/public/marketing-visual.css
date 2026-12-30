@@ -829,3 +829,42 @@
   .sc-marketing-footer > .max-w-7xl:first-child { grid-template-columns: 1fr 1fr; }
   .sc-marketing-footer__brand { grid-column: span 2; }
 }
+
+/* Registration form controls follow the spacious labeled field treatment. */
+.sc-register-view { background: #eff6ff; }
+.sc-register-main { background: #eff6ff; }
+.sc-register-form { width: 100%; display: flex; flex-direction: column; gap: 22px; }
+.sc-register-form > div:first-child { display: flex; flex-direction: column; gap: 20px; }
+.sc-register-step-fields { display: flex; flex-direction: column; gap: 18px; }
+.sc-register-section-intro { margin: 0; color: #52627b; font-size: 15px; font-weight: 600; }
+.sc-register-fields-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 14px; }
+.sc-register-field { min-width: 0; display: flex; flex-direction: column; gap: 8px; color: #263650; font-size: 18px; font-weight: 400; line-height: 1.3; }
+.sc-register-field > span small { margin-left: 6px; color: #74839a; font-size: 13px; font-weight: 400; }
+.sc-register-control { box-sizing: border-box; display: block; width: 100%; min-width: 0; height: 58px; padding: 0 18px; border: 1px solid #b8c7dc; border-radius: 6px; outline: 0; color: #20324e; background: #fff; font-family: inherit; font-size: 20px; font-weight: 400; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.sc-register-control::placeholder { color: #8794a6; opacity: 1; }
+.sc-register-control:focus { border-color: #2563eb; box-shadow: 0 0 0 4px rgba(37,99,235,.17); }
+.sc-register-control--select { appearance: auto; cursor: pointer; padding-right: 14px; }
+.sc-register-view .sc-register-field > svg,
+.sc-register-view .relative.group > svg:first-child { display: none; }
+.sc-register-password-field > div { position: relative; }
+.sc-register-password-field .sc-register-control { padding-right: 52px; }
+.sc-register-password-field button { position: absolute; top: 50%; right: 12px; display: grid; width: 34px; height: 34px; transform: translateY(-50%); place-items: center; color: #66758d; }
+.sc-register-password-field button svg { width: 19px; height: 19px; }
+.sc-register-field-group { min-width: 0; }
+.sc-register-field__hint-row { min-height: 18px; margin-top: 6px; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; color: #687891; font-size: 11px; line-height: 1.45; }
+.sc-register-field__hint-row button { flex: 0 0 auto; color: #2458ca; font-weight: 700; }
+.sc-register-form .grid.grid-cols-2.break-words { gap: 12px 18px; }
+.sc-register-form .grid.grid-cols-2.break-words p { margin: 0; padding: 10px 0; border-bottom: 1px solid #e7edf5; font-size: 15px; }
+.sc-register-form .grid.grid-cols-2.break-words p span { margin-bottom: 3px; font-size: 11px; }
+.sc-register-form .grid.grid-cols-2.break-words p b { color: #25354e; font-weight: 600; }
+.sc-register-form button[type="submit"] { min-height: 54px; font-size: 16px; }
+.sc-register-flow-form { width: 100%; }
+.sc-register-flow-form .sc-register-control { margin-top: 12px; }
+
+@media (max-width: 760px) {
+  .sc-register-main { padding: 24px 22px 32px; }
+  .sc-register-fields-grid { grid-template-columns: 1fr; gap: 16px; }
+  .sc-register-field { font-size: 16px; }
+  .sc-register-control { height: 54px; font-size: 18px; }
+  .sc-register-form { gap: 18px; }
+}

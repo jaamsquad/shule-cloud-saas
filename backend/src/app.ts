@@ -8,6 +8,8 @@ import onboardRoutes from './routes/onboard.routes';
 import authRoutes from './routes/auth.routes';
 import schoolSecurityRoutes from './routes/schoolSecurity.routes';
 import ownerAuthRoutes from './routes/owner-auth.routes';
+import publicChatRoutes from './routes/publicChat.routes';
+import surveyRoutes from './routes/surveys.routes';
 import ownerRoutes from './routes/owner.routes';
 import { ownerBusinessRouter, publicDocsRouter } from './routes/business.routes';
 import ownerLibraryRoutes from './routes/ownerLibrary.routes';
@@ -92,7 +94,7 @@ app.use(cors({
     origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-subdomain', 'x-school-id', 'x-student-id', 'x-device-token'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-subdomain', 'x-school-id', 'x-student-id', 'x-device-token', 'x-chat-token'],
 }));
 app.use(morgan('dev'));
 app.use(express.json({
@@ -446,7 +448,9 @@ app.use('/api/v1', smsWalletRoutes);      // SMS credit wallet (balance, ratio, 
 app.use('/api/v1', liveClassRoutes);      // Live Classes (Jitsi + BigBlueButton)
 app.use('/api/v1', calendarRoutes);       // School calendar module
 app.use('/api/v1', driverRoutes);         // ShuleCloud Driver app (transport/GPS)
+app.use('/api/v1', surveyRoutes);         // Tenant surveys, public forms, and feedback responses
 app.use('/api/v1/onboard', onboardRoutes);
+app.use('/api/v1/public/chat', publicChatRoutes);
 app.use('/api/v1/auth', schoolSecurityRoutes);   // 2FA codes + Continue with Google
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/owner/business', ownerBusinessRouter);   // quotations / invoices / contracts (owner portal)

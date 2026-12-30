@@ -4,22 +4,31 @@ import { useRef } from "react";
 import { GraduationCap, Eye, EyeOff, User, Lock, Mail, ArrowRight, Globe, Building2, Building, Phone, Clock, ShieldCheck, KeyRound, RefreshCw, MapPin, WalletCards, BookOpen, BookOpenCheck, Check, ChevronDown, School, LayoutDashboard, UsersRound, Baby, Layers, Library, House, Landmark, Church, Handshake, Package, Sparkles, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import "./marketing-visual.css";
 
 type Step = "form" | "otp" | "waiting";
 type PlanOption = { id: string; name: string; price: number; billingCycle: string; description?: string };
-const RECOMMEND_PACKAGE = "__recommend_package__";
-
 const counties = ["Mombasa", "Kwale", "Kilifi", "Tana River", "Lamu", "Taita-Taveta", "Garissa", "Wajir", "Mandera", "Marsabit", "Isiolo", "Meru", "Tharaka-Nithi", "Embu", "Kitui", "Machakos", "Makueni", "Nyandarua", "Nyeri", "Kirinyaga", "Murang'a", "Kiambu", "Turkana", "West Pokot", "Samburu", "Trans Nzoia", "Uasin Gishu", "Elgeyo-Marakwet", "Nandi", "Baringo", "Laikipia", "Nakuru", "Narok", "Kajiado", "Kericho", "Bomet", "Kakamega", "Vihiga", "Bungoma", "Busia", "Siaya", "Kisumu", "Homa Bay", "Migori", "Kisii", "Nyamira", "Nairobi"];
 
 type RegistrationOption = { value: string; label: string; description?: string; group?: string; disabled?: boolean; icon?: LucideIcon };
 
+function RegistrationInput({
+  id, label, placeholder, value, onChange, required = false, type = "text", optional = false, autoComplete,
+}: {
+  id: string; label: string; placeholder: string; value: string;
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  required?: boolean; type?: string; optional?: boolean; autoComplete?: string;
+}) {
+  return <label className="sc-register-field" htmlFor={id}>
+    <span>{label}{optional && <small>optional</small>}</span>
+    <input id={id} type={type} placeholder={placeholder} value={value} onChange={onChange} required={required} autoComplete={autoComplete} className="sc-register-control" />
+  </label>;
+}
+
 function RegistrationDropdown({
-  icon: Icon,
+  icon: _Icon,
   value,
   placeholder,
-  searchPlaceholder,
   options,
   onChange,
   emptyMessage = "No matching options",
@@ -32,57 +41,24 @@ function RegistrationDropdown({
   onChange: (value: string) => void;
   emptyMessage?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const selected = options.find((option) => option.value === value);
   const groups = [...new Set(options.map((option) => option.group || "Options"))];
+  const label = placeholder === "Main curriculum" ? "Curriculum" : placeholder === "School county" ? "County" : placeholder.replace(/\s*\(optional\)/i, "");
+  const prompt = placeholder === "Join as" ? "Select school type" : placeholder === "Looking for" ? "Select what you need" : `Select ${label}`;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={placeholder}
-          aria-expanded={open}
-          className={`group flex min-h-11 w-full items-center gap-2.5 rounded-xl border bg-white/75 px-3 text-left shadow-sm transition-all hover:border-[#B4C2F2] hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C67F2]/25 ${open ? "border-[#6977E8] ring-2 ring-[#5C67F2]/15" : "border-[#DCE5F4]"}`}
-        >
-          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gray-100 text-gray-600"><Icon className="h-4 w-4" /></span>
-          <span className={`min-w-0 flex-1 truncate text-[11px] font-semibold ${selected ? "text-gray-700" : "text-gray-400"}`}>{selected?.label || placeholder}</span>
-          <ChevronDown className={`h-4 w-4 shrink-0 text-gray-400 transition-transform ${open ? "rotate-180 text-gray-700" : ""}`} />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="center" sideOffset={8} className="z-[120] w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-[20px] border border-[#DFE6F5] bg-white p-2 shadow-[0_18px_55px_rgba(41,54,125,.16)]">
-        <Command className="rounded-[15px] bg-white text-gray-800" shouldFilter>
-          <CommandInput placeholder={searchPlaceholder} className="h-10 text-xs placeholder:text-gray-400" />
-          <CommandList className="max-h-[275px] px-1 pb-1 pt-1">
-            <CommandEmpty className="py-8 text-center text-xs text-gray-400">{emptyMessage}</CommandEmpty>
-            {groups.map((group) => (
-              <CommandGroup key={group} heading={group} className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:font-bold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[.12em] [&_[cmdk-group-heading]]:text-gray-400">
-                {options.filter((option) => (option.group || "Options") === group).map((option) => (
-                  <CommandItem
-                    key={option.value}
-                    value={option.label}
-                    disabled={option.disabled}
-                    onSelect={() => {
-                      if (option.disabled) return;
-                      onChange(option.value);
-                      setOpen(false);
-                    }}
-                    className="group my-0.5 flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-gray-700 data-[selected=true]:bg-[#EEF4FF] data-[selected=true]:text-[#3B4BC4] data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-55"
-                  >
-                    {option.icon && <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gray-100 text-gray-600 group-data-[selected=true]:bg-white"><option.icon className="h-4 w-4" /></span>}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[11px] font-semibold">{option.label}</span>
-                      {option.description && <span className="mt-0.5 block truncate text-[9px] font-normal text-gray-400">{option.description}</span>}
-                    </span>
-                    {value === option.value && <Check className="h-4 w-4 shrink-0 text-gray-700" />}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ))}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <label className="sc-register-field">
+      <span>{label}{placeholder.toLowerCase().includes("optional") && <small>optional</small>}</span>
+      <select aria-label={label} className="sc-register-control sc-register-control--select" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">{prompt}</option>
+        {groups.map((group) => {
+          const grouped = options.filter((option) => (option.group || "Options") === group);
+          return group && groups.length > 1
+            ? <optgroup key={group} label={group}>{grouped.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}</optgroup>
+            : grouped.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>);
+        })}
+      </select>
+      {emptyMessage && options.length === 0 && <small className="sc-register-field__hint">{emptyMessage}</small>}
+    </label>
   );
 }
 
@@ -232,10 +208,10 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-screen flex bg-white font-sans">
+    <div className="sc-register-view min-h-screen flex bg-white font-sans">
       {/* Left Column - Form */}
-      <div className="flex-1 min-h-screen flex flex-col justify-center items-center px-8 py-8 lg:px-12 bg-[#EFF6FF]">
-        <div className="w-full max-w-[360px] space-y-5">
+      <div className="sc-register-main flex-1 min-h-screen flex flex-col justify-center items-center px-8 py-8 lg:px-12 bg-[#EFF6FF]">
+        <div className="w-full max-w-[820px] space-y-5">
           {/* Logo & Header */}
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -262,255 +238,144 @@ export default function Register() {
 
           {/* Step 1 — Registration form */}
           {step === "form" && (
-          <form ref={formRef} onSubmit={handleRegister} className="space-y-4">
+          <form ref={formRef} onSubmit={handleRegister} className="sc-register-form space-y-4">
             <div className="space-y-3">
               {formStep === 1 && (
-              <div className="space-y-3">
-              <p className="text-[11px] font-bold text-gray-500">Tell us what your school is looking for.</p>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={Building2}
-                    value={formData.joinAs}
-                    placeholder="Join as"
-                    searchPlaceholder="Search school types..."
-                    onChange={(value) => handleSelectChange("joinAs", value)}
-                    options={[
-                      { value: "School", label: "Single school", description: "One school campus", group: "School type", icon: School },
-                      { value: "Multi-campus school group", label: "School group", description: "Manage more than one campus", group: "School type", icon: Building },
-                    ]}
-                  />
-                </div>
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={BookOpen}
-                    value={formData.lookingFor}
-                    placeholder="Looking for"
-                    searchPlaceholder="Search school tools..."
-                    onChange={(value) => handleSelectChange("lookingFor", value)}
-                    options={[
-                      { value: "Complete School Management System", label: "Complete school system", description: "Academics, finance and operations", group: "Platform setup", icon: LayoutDashboard },
-                      { value: "Academics and CBC", label: "Academics and CBC", description: "Learning, assessment and reports", group: "Platform setup", icon: BookOpenCheck },
-                      { value: "Fees and finance", label: "Fees and finance", description: "Fee tracking and payment workflows", group: "Platform setup", icon: WalletCards },
-                      { value: "Parent and student portals", label: "Parent and student portals", description: "Connect families with school updates", group: "Platform setup", icon: UsersRound },
-                    ]}
-                  />
-                </div>
-              </div>
-              </div>
+                <section className="sc-register-step-fields">
+                  <p className="sc-register-section-intro">Tell us what your school is looking for.</p>
+                  <div className="sc-register-fields-grid">
+                    <RegistrationDropdown
+                      icon={Building2}
+                      value={formData.joinAs}
+                      placeholder="Join as"
+                      searchPlaceholder="Search school types..."
+                      onChange={(value) => handleSelectChange("joinAs", value)}
+                      options={[
+                        { value: "School", label: "Single school", group: "School type", icon: School },
+                        { value: "Multi-campus school group", label: "School group", group: "School type", icon: Building },
+                      ]}
+                    />
+                    <RegistrationDropdown
+                      icon={BookOpen}
+                      value={formData.lookingFor}
+                      placeholder="Looking for"
+                      searchPlaceholder="Search school tools..."
+                      onChange={(value) => handleSelectChange("lookingFor", value)}
+                      options={[
+                        { value: "Complete School Management System", label: "Complete school system", group: "Platform setup", icon: LayoutDashboard },
+                        { value: "Academics and CBC", label: "Academics and CBC", group: "Platform setup", icon: BookOpenCheck },
+                        { value: "Fees and finance", label: "Fees and finance", group: "Platform setup", icon: WalletCards },
+                        { value: "Parent and student portals", label: "Parent and student portals", group: "Platform setup", icon: UsersRound },
+                      ]}
+                    />
+                  </div>
+                </section>
               )}
 
               {formStep === 2 && (
-              <div className="space-y-3">
-              <p className="text-[11px] font-bold text-gray-500">School details</p>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                    <Building2 className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                    <input
-                    id="schoolName"
-                    placeholder="School Name"
-                    value={formData.schoolName}
-                    onChange={handleChange}
-                    className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-2 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                    required
+                <section className="sc-register-step-fields">
+                  <p className="sc-register-section-intro">School details</p>
+                  <div className="sc-register-fields-grid">
+                    <RegistrationInput id="schoolName" label="School Name" placeholder="Enter School Name" value={formData.schoolName} onChange={handleChange} required />
+                    <RegistrationInput id="subdomain" label="School Subdomain" placeholder="Choose a school URL" value={formData.subdomain} onChange={handleChange} required />
+                    <RegistrationInput id="schoolEmail" label="School Email" placeholder="Valid email only" value={formData.schoolEmail} onChange={handleChange} type="email" required />
+                    <RegistrationInput id="schoolPhone" label="School Mobile No." placeholder="Eg 0721000111" value={formData.schoolPhone} onChange={handleChange} type="tel" required />
+                    <RegistrationDropdown
+                      icon={GraduationCap}
+                      value={formData.educationLevel}
+                      placeholder="Education level"
+                      searchPlaceholder="Search education levels..."
+                      onChange={(value) => handleSelectChange("educationLevel", value)}
+                      options={[
+                        { value: "Early Childhood", label: "Early Childhood", group: "Education levels", icon: Baby },
+                        { value: "Primary", label: "Primary", group: "Education levels", icon: School },
+                        { value: "Junior School", label: "Junior School", group: "Education levels", icon: BookOpen },
+                        { value: "Secondary", label: "Secondary", group: "Education levels", icon: GraduationCap },
+                        { value: "College / TVET", label: "College / TVET", group: "Education levels", icon: Library },
+                        { value: "Multiple levels", label: "Multiple levels", group: "Education levels", icon: Layers },
+                      ]}
                     />
-                </div>
-                <div className="relative group">
-                    <Globe className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                    <input
-                    id="subdomain"
-                    placeholder="Subdomain"
-                    value={formData.subdomain}
-                    onChange={handleChange}
-                    className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-2 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                    required
+                    <RegistrationDropdown
+                      icon={BookOpen}
+                      value={formData.curriculum}
+                      placeholder="Main curriculum"
+                      searchPlaceholder="Search curricula..."
+                      onChange={(value) => handleSelectChange("curriculum", value)}
+                      options={[
+                        { value: "CBC", label: "CBC", group: "Curriculum", icon: BookOpenCheck },
+                        { value: "8-4-4", label: "8-4-4", group: "Curriculum", icon: BookOpen },
+                        { value: "CBC and 8-4-4", label: "CBC and 8-4-4", group: "Curriculum", icon: Layers },
+                        { value: "Other", label: "Other curriculum", group: "Curriculum", icon: Sparkles },
+                      ]}
                     />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                  <Mail className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                  <input id="schoolEmail" type="email" placeholder="School Email" value={formData.schoolEmail} onChange={handleChange} className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-2 focus:outline-none focus:border-[#5C67F2] transition-all text-[10px] text-gray-700 font-medium" required />
-                </div>
-                <div className="relative group">
-                  <Phone className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                  <input id="schoolPhone" type="tel" placeholder="School Mobile No." value={formData.schoolPhone} onChange={handleChange} className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-2 focus:outline-none focus:border-[#5C67F2] transition-all text-[10px] text-gray-700 font-medium" required />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={GraduationCap}
-                    value={formData.educationLevel}
-                    placeholder="Education level"
-                    searchPlaceholder="Search education levels..."
-                    onChange={(value) => handleSelectChange("educationLevel", value)}
-                    options={[
-                      { value: "Early Childhood", label: "Early Childhood", description: "Early years education", group: "Education levels", icon: Baby },
-                      { value: "Primary", label: "Primary", description: "Primary school", group: "Education levels", icon: School },
-                      { value: "Junior School", label: "Junior School", description: "Junior secondary learning", group: "Education levels", icon: BookOpen },
-                      { value: "Secondary", label: "Secondary", description: "Secondary school", group: "Education levels", icon: GraduationCap },
-                      { value: "College / TVET", label: "College / TVET", description: "Technical and vocational education", group: "Education levels", icon: Library },
-                      { value: "Multiple levels", label: "Multiple levels", description: "School offers more than one level", group: "Education levels", icon: Layers },
-                    ]}
-                  />
-                </div>
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={BookOpen}
-                    value={formData.curriculum}
-                    placeholder="Main curriculum"
-                    searchPlaceholder="Search curricula..."
-                    onChange={(value) => handleSelectChange("curriculum", value)}
-                    options={[
-                      { value: "CBC", label: "CBC", description: "Competency Based Curriculum", group: "Curriculum", icon: BookOpenCheck },
-                      { value: "8-4-4", label: "8-4-4", description: "Kenya's 8-4-4 system", group: "Curriculum", icon: BookOpen },
-                      { value: "CBC and 8-4-4", label: "CBC and 8-4-4", description: "School offers both curricula", group: "Curriculum", icon: Layers },
-                      { value: "Other", label: "Other curriculum", description: "We can discuss the right setup", group: "Curriculum", icon: Sparkles },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={WalletCards}
-                    value={formData.planId || RECOMMEND_PACKAGE}
-                    placeholder="Subscription package (optional)"
-                    searchPlaceholder="Search packages..."
-                    onChange={(value) => handleSelectChange("planId", value === RECOMMEND_PACKAGE ? "" : value)}
-                    emptyMessage={plansLoading ? "Loading owner-created plans…" : plansLoadError ? "Plans could not be loaded. Refresh this page and try again." : "No active plans are available yet."}
-                    options={[
-                      { value: RECOMMEND_PACKAGE, label: "Choose later (optional)", description: "We can help you select a package during onboarding", group: "Optional", icon: Sparkles },
-                      ...plans.map((plan, index) => ({ value: plan.id, label: plan.name, description: `${plan.price ? `KES ${plan.price.toLocaleString()} / ${plan.billingCycle}` : "Free package"}${plan.description ? ` · ${plan.description}` : ""}`, group: "Owner-created packages", icon: [Package, Layers, Sparkles][index % 3] })),
-                    ]}
-                  />
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[9px] text-gray-400">
-                    <span>{plansLoading ? "Loading packages created by the owner…" : plansLoadError ? "Packages are temporarily unavailable. You can continue without choosing one." : plans.length ? "Optional — choose a package or continue without one." : "No active packages yet. You can continue without choosing one."}</span>
-                    {plansLoadError && <button type="button" onClick={() => setPlansReload(value => value + 1)} className="shrink-0 font-bold text-[#5C67F2]">Retry</button>}
+                    <div className="sc-register-field-group">
+                      <RegistrationDropdown
+                        icon={WalletCards}
+                        value={formData.planId}
+                        placeholder="Subscription package (optional)"
+                        searchPlaceholder="Search packages..."
+                        onChange={(value) => handleSelectChange("planId", value)}
+                        emptyMessage={plansLoading ? "Loading owner-created plans…" : plansLoadError ? "Plans could not be loaded. Refresh this page and try again." : "No active plans are available yet."}
+                        options={plans.map((plan) => ({ value: plan.id, label: `${plan.name} — ${plan.price ? `KES ${plan.price.toLocaleString()} / ${plan.billingCycle}` : "Free package"}`, group: "Owner-created packages" }))}
+                      />
+                      <div className="sc-register-field__hint-row">
+                        <span>{plansLoading ? "Loading packages created by the owner…" : plansLoadError ? "Packages are temporarily unavailable. You can continue without choosing one." : plans.length ? "Optional — choose a package or continue without one." : "No active packages yet. You can continue without choosing one."}</span>
+                        {plansLoadError && <button type="button" onClick={() => setPlansReload(value => value + 1)}>Retry</button>}
+                      </div>
+                    </div>
+                    <RegistrationDropdown
+                      icon={Building2}
+                      value={formData.ownership}
+                      placeholder="School ownership"
+                      searchPlaceholder="Search ownership types..."
+                      onChange={(value) => handleSelectChange("ownership", value)}
+                      options={[
+                        { value: "Private", label: "Private", group: "Ownership type", icon: House },
+                        { value: "Public", label: "Public", group: "Ownership type", icon: Landmark },
+                        { value: "Faith-based", label: "Faith-based", group: "Ownership type", icon: Church },
+                        { value: "Community / NGO", label: "Community / NGO", group: "Ownership type", icon: Handshake },
+                        { value: "Other", label: "Other", group: "Ownership type", icon: Building2 },
+                      ]}
+                    />
+                    <RegistrationDropdown
+                      icon={MapPin}
+                      value={formData.county}
+                      placeholder="School county"
+                      searchPlaceholder="Search counties..."
+                      onChange={(value) => handleSelectChange("county", value)}
+                      options={counties.map((county) => ({ value: county, label: county, group: "Kenya counties" }))}
+                    />
+                    <RegistrationInput id="taxPin" label="School Tax PIN (KRA PIN)" placeholder="Optional" value={formData.taxPin} onChange={handleChange} optional />
                   </div>
-                </div>
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={Building2}
-                    value={formData.ownership}
-                    placeholder="School ownership"
-                    searchPlaceholder="Search ownership types..."
-                    onChange={(value) => handleSelectChange("ownership", value)}
-                    options={[
-                      { value: "Private", label: "Private", group: "Ownership type", icon: House },
-                      { value: "Public", label: "Public", group: "Ownership type", icon: Landmark },
-                      { value: "Faith-based", label: "Faith-based", group: "Ownership type", icon: Church },
-                      { value: "Community / NGO", label: "Community / NGO", group: "Ownership type", icon: Handshake },
-                      { value: "Other", label: "Other", group: "Ownership type", icon: Building2 },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                  <RegistrationDropdown
-                    icon={MapPin}
-                    value={formData.county}
-                    placeholder="School county"
-                    searchPlaceholder="Search counties..."
-                    onChange={(value) => handleSelectChange("county", value)}
-                    options={counties.map((county) => ({ value: county, label: county, group: "Kenya counties" }))}
-                  />
-                </div>
-                <div className="relative group">
-                  <KeyRound className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                  <input id="taxPin" placeholder="KRA PIN (optional)" value={formData.taxPin} onChange={handleChange} maxLength={11} className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-2 focus:outline-none focus:border-[#5C67F2] transition-all text-[10px] text-gray-700 font-medium" />
-                </div>
-              </div>
-              </div>
+                </section>
               )}
 
               {formStep === 3 && (
-              <div className="space-y-3">
-              <p className="text-[11px] font-bold text-gray-500">Your details</p>
-              <div className="relative group">
-                <User className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                <input
-                  id="adminName"
-                  placeholder="Full Name"
-                  value={formData.adminName}
-                  onChange={handleChange}
-                  className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-4 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                  required
-                />
-              </div>
-
-              <div className="relative group">
-                <Mail className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                <input
-                  id="adminEmail"
-                  type="email"
-                  placeholder="Email Address"
-                  value={formData.adminEmail}
-                  onChange={handleChange}
-                  className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-4 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                  required
-                />
-              </div>
-
-              <div className="relative group">
-                <Phone className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                <input
-                  id="adminPhone"
-                  placeholder="Phone (e.g. +2547…)"
-                  value={formData.adminPhone}
-                  onChange={handleChange}
-                  className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-4 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                  required
-                />
-              </div>
-
-              <div className="relative group">
-                <KeyRound className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                <input id="referralCode" placeholder="Referral Code (optional)" value={formData.referralCode} onChange={handleChange} className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-4 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium" />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="relative group">
-                    <Lock className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                    <input
-                    id="password"
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Password"
-                    value={formData.password}
-                    onChange={handleChange}
-                    className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-8 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                    required
-                    />
-                    <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-0 top-1/2 -translate-y-1/2 text-gray-400">
-                        {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                </div>
-                <div className="relative group">
-                    <Lock className="absolute left-0 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-[#5C67F2] transition-colors" />
-                    <input
-                    id="confirmPassword"
-                    type={showConfirmPassword ? "text" : "password"}
-                    placeholder="Confirm"
-                    value={formData.confirmPassword}
-                    onChange={handleChange}
-                    className="w-full bg-transparent border-b border-gray-300 py-2 pl-7 pr-8 focus:outline-none focus:border-[#5C67F2] transition-all text-xs text-gray-700 font-medium"
-                    required
-                    />
-                    <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} className="absolute right-0 top-1/2 -translate-y-1/2 text-gray-400">
-                        {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                </div>
-              </div>
-            </div>
+                <section className="sc-register-step-fields">
+                  <p className="sc-register-section-intro">Your details</p>
+                  <div className="sc-register-fields-grid">
+                    <RegistrationInput id="adminName" label="Your Name" placeholder="Eg John Doe" value={formData.adminName} onChange={handleChange} required autoComplete="name" />
+                    <RegistrationInput id="adminEmail" label="Your Email" placeholder="Valid email only" value={formData.adminEmail} onChange={handleChange} type="email" required autoComplete="email" />
+                    <RegistrationInput id="adminPhone" label="Your Mobile No." placeholder="Eg 0721000111" value={formData.adminPhone} onChange={handleChange} type="tel" required autoComplete="tel" />
+                    <RegistrationInput id="referralCode" label="Referral Code" placeholder="Optional" value={formData.referralCode} onChange={handleChange} optional />
+                    <label className="sc-register-field sc-register-password-field">
+                      <span>Your Password</span>
+                      <div>
+                        <input id="password" type={showPassword ? "text" : "password"} placeholder="Enter Password" value={formData.password} onChange={handleChange} required autoComplete="new-password" className="sc-register-control" />
+                        <button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button>
+                      </div>
+                    </label>
+                    <label className="sc-register-field sc-register-password-field">
+                      <span>Confirm Password</span>
+                      <div>
+                        <input id="confirmPassword" type={showConfirmPassword ? "text" : "password"} placeholder="Confirm Password" value={formData.confirmPassword} onChange={handleChange} required autoComplete="new-password" className="sc-register-control" />
+                        <button type="button" aria-label={showConfirmPassword ? "Hide password" : "Show password"} onClick={() => setShowConfirmPassword(!showConfirmPassword)}>{showConfirmPassword ? <EyeOff /> : <Eye />}</button>
+                      </div>
+                    </label>
+                  </div>
+                </section>
               )}
             </div>
-
             {formStep === 4 && (
               <div className="space-y-3 text-[11px] text-gray-600">
                 <h3 className="text-sm font-black text-gray-800">Review your registration</h3>

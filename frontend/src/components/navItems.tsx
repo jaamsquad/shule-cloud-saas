@@ -2,7 +2,7 @@
 import type React from "react";
 import {
   Home, Settings, LayoutTemplate, BookOpen, User, Briefcase,
-  Wallet, Banknote, CreditCard, UserCheck, Calendar, Pencil,
+  Wallet, Banknote, CreditCard, Calculator, UserCheck, Calendar, Pencil,
   Eye, ShoppingCart, MessageCircle, MessageSquare, Mail, Video,
   Copy, ClipboardList, FileText, Lock, Award, Truck, BookMarked, GraduationCap, Building2,
   Zap, Shield, Monitor, Utensils, Trophy, MapPin, DoorOpen, ClipboardCheck, Landmark
@@ -30,6 +30,7 @@ export interface NavItem {
   path?: string;
   locked?: boolean;
   moduleKey?: string; // maps to permission module key
+  parentSection?: string;
   children?: NavChild[];
 }
 
@@ -148,7 +149,7 @@ export const navItems: NavItem[] = [
   //     { label: "Add Expense", path: "/accounts/expense" },
   //     { label: "Account Statement", path: "/accounts/statement" },
   // ] },
-  { label: "Expense Management", icon: Wallet, moduleKey: "expenses", children: [
+  { label: "Expense Management", icon: Wallet, moduleKey: "expenses", parentSection: "School Finance", children: [
       { label: "Dashboard", path: "/expense" },
       { label: "Expenses", path: "/expense/list" },
       { label: "Categories", path: "/expense/categories" },
@@ -162,7 +163,7 @@ export const navItems: NavItem[] = [
       { label: "Reports", path: "/expense/reports" },
       { label: "Settings", path: "/expense/settings" },
   ] },
-  { label: "Procurement", icon: ShoppingCart, moduleKey: "procurement", children: [
+  { label: "Procurement", icon: ShoppingCart, moduleKey: "procurement", parentSection: "School Finance", children: [
       { label: "Dashboard", path: "/procurement" },
       { label: "Purchase Requests", path: "/procurement/requests" },
       { label: "Purchase Orders", path: "/procurement/orders" },
@@ -175,7 +176,7 @@ export const navItems: NavItem[] = [
       { label: "Reports", path: "/procurement/reports" },
       { label: "Settings", path: "/procurement/settings" },
   ] },
-  { label: "Accounting", icon: Wallet, moduleKey: "accounting", children: [
+  { label: "Accounting", icon: Calculator, moduleKey: "accounting", parentSection: "School Finance", children: [
       { label: "Dashboard", path: "/accounting" },
       { label: "Chart of Accounts", path: "/accounting/coa" },
       { label: "Journal Entries", path: "/accounting/journals" },
@@ -191,7 +192,7 @@ export const navItems: NavItem[] = [
       { label: "Fiscal Periods", path: "/accounting/periods" },
       { label: "Settings", path: "/accounting/settings" },
   ] },
-  { label: "Fees", icon: Banknote, moduleKey: "fees", children: [ 
+  { label: "Fees", icon: Banknote, moduleKey: "fees", parentSection: "School Finance", children: [
       { label: "Fees Dashboard", path: "/fees/dashboard" },
       { label: "Generate Fees Invoice", path: "/fees/generate-invoice" },
       { label: "Generate Per Student", path: "/fees/generate-student-invoice" },
@@ -210,7 +211,7 @@ export const navItems: NavItem[] = [
       { label: "Delete Fees", path: "/fees/delete", },
       { label: "Fees Settings", path: "/fees/settings" },
   ] },
-  { label: "Salary", icon: CreditCard, moduleKey: "salary", children: [
+  { label: "Salary", icon: CreditCard, moduleKey: "salary", parentSection: "School Finance", children: [
       { label: "Pay Salary", path: "/salary/pay" },
       { label: "Salary Paid Slip", path: "/salary/paid-slip" },
       { label: "Salary Sheet", path: "/salary/sheet" },
@@ -428,6 +429,8 @@ export const navItems: NavItem[] = [
   ] },
   { label: "General Settings", icon: Settings, moduleKey: "settings", children: [
       { label: "Institute Profile", path: "/settings/profile" },
+      { label: "Survey Form Creator", path: "/settings/surveys" },
+      { label: "Survey Responses & Feedback", path: "/settings/surveys/responses" },
       { label: "Learning Periods", path: "/academics/periods" },
       { label: "Fees Particulars", path: "/settings/fees-particulars" },
       { label: "Class Tuition Fees", path: "/settings/class-tuition" },

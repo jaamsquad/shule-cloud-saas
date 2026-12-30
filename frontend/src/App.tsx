@@ -367,6 +367,9 @@ import TransportSettings from "./pages/tenant/modules/transport/TransportSetting
 import LiveTracking from "./pages/tenant/modules/transport/LiveTracking";
 
 import InstituteProfile from "./pages/tenant/modules/InstituteProfile";
+import SurveyForms from "./pages/tenant/modules/SurveyForms";
+import SurveyResponses from "./pages/tenant/modules/SurveyResponses";
+import PublicSurvey from "./pages/public/PublicSurvey";
 import AccountsForFees from "./pages/tenant/modules/AccountsForFees";
 import RulesRegulations from "./pages/tenant/modules/RulesRegulations";
 import NumberingSettings from "./pages/tenant/modules/NumberingSettings";
@@ -499,6 +502,7 @@ const App = () => {
             {/* 1. PUBLIC WEBSITE */}
             <Route path="/" element={<Landing />} />
             <Route path="/application" element={<PublicApplication />} />
+            <Route path="/survey/:subdomain/:surveyId" element={<PublicSurvey />} />
             <Route path="/features" element={<Features />} />
             <Route path="/about" element={<About />} />
             <Route path="/faq" element={<FAQ />} />
@@ -1089,6 +1093,8 @@ const App = () => {
               {/* Settings */}
               <Route path="/settings" element={<Settings />} />
               <Route path="/settings/profile" element={<InstituteProfile />} />
+              <Route path="/settings/surveys" element={<SurveyForms />} />
+              <Route path="/settings/surveys/responses" element={<SurveyResponses />} />
               <Route path="/settings/fees-particulars" element={<FeeParticulars />} />
               <Route path="/settings/fees-structure" element={<FeeStructure />} />
               <Route path="/settings/class-tuition" element={<ClassTuition />} />

@@ -7,6 +7,7 @@ import SchoolLanding from "./SchoolLanding";
 import { MarketingNav, MarketingFooter, NAVY, TEAL, PAGE_BG } from "./MarketingChrome";
 import { DemoModal } from "./DemoModal";
 import AppDownloadSection from "./AppDownload";
+import PublicChatWidget from "./PublicChatWidget";
 import {
   ArrowRight, Sparkles, Users, GraduationCap, WalletCards, BookOpenCheck,
   CalendarCheck, MessageSquareText, BarChart3, ShieldCheck, UserRound,
@@ -259,6 +260,7 @@ export default function Landing() {
       </section>
 
       <MarketingFooter />
+      <PublicChatWidget />
     </div>
   );
 }
