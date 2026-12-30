@@ -1,18 +1,31 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, Mail, MessageCircle, Send } from "lucide-react";
+import { Check, Loader2, Mail, MessageCircle, Send, X } from "lucide-react";
+import { toast } from "sonner";
 import api from "@/lib/api";
 
 const PRIMARY = "#534AB7";
 const when = (d: any) => d ? new Date(d).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
-type ChatSummary = { id: string; name: string; email: string; school?: string; unread: number; lastMessage: string; updatedAt: string };
+const canSendCustomerWhatsApp = () => {
+    try {
+        const token = localStorage.getItem("owner_token") || "";
+        const role = String(JSON.parse(atob(token.split(".")[1])).role || "").toLowerCase();
+        return ["super_owner", "owner", "support", "sales"].includes(role);
+    } catch { return false; }
+};
+type ChatSummary = { id: string; name: string; email: string; phone?: string; school?: string; unread: number; lastMessage: string; updatedAt: string };
 type ChatMessage = { role: "visitor" | "owner"; senderName: string; text: string; createdAt: string };
-type ChatDetail = { id: string; name: string; email: string; school?: string; messages: ChatMessage[] };
+type ChatDetail = { id: string; name: string; email: string; phone?: string; school?: string; messages: ChatMessage[] };
+type WhatsAppTarget = { name: string; phone: string };
 
 export default function OwnerMessages() {
     const qc = useQueryClient();
     const [selectedChatId, setSelectedChatId] = useState("");
     const [draft, setDraft] = useState("");
+    const [whatsAppTarget, setWhatsAppTarget] = useState<WhatsAppTarget | null>(null);
+    const [whatsAppDraft, setWhatsAppDraft] = useState("");
+    const [whatsAppSending, setWhatsAppSending] = useState(false);
+    const canWriteWhatsApp = canSendCustomerWhatsApp();
     const chatBottomRef = useRef<HTMLDivElement>(null);
 
     const chatsQuery = useQuery<ChatSummary[]>({
@@ -62,6 +75,28 @@ export default function OwnerMessages() {
         if (message) reply.mutate(message);
     };
 
+    const openWhatsApp = (target: WhatsAppTarget) => {
+        setWhatsAppTarget(target);
+        setWhatsAppDraft("");
+    };
+
+    const sendWhatsApp = async (event: FormEvent) => {
+        event.preventDefault();
+        const message = whatsAppDraft.trim();
+        if (!whatsAppTarget || !message) return;
+        setWhatsAppSending(true);
+        try {
+            await api.post("/whatsapp/platform/send", { to: whatsAppTarget.phone, message });
+            toast.success(`WhatsApp message sent to ${whatsAppTarget.name}.`);
+            setWhatsAppTarget(null);
+            setWhatsAppDraft("");
+        } catch (cause: any) {
+            toast.error(cause?.response?.data?.message || "WhatsApp message could not be sent.");
+        } finally {
+            setWhatsAppSending(false);
+        }
+    };
+
     const activeChat = detailQuery.data;
 
     useEffect(() => {
@@ -87,9 +122,12 @@ export default function OwnerMessages() {
                         </aside>
                         <div className="flex min-h-[410px] min-w-0 flex-col">
                             {!selectedChatId ? <div className="grid flex-1 place-items-center text-sm text-slate-400">Select a conversation</div> : detailQuery.isLoading ? <div className="grid flex-1 place-items-center text-slate-400"><Loader2 className="h-5 w-5 animate-spin" /></div> : detailQuery.isError || !activeChat ? <div className="grid flex-1 place-items-center p-5 text-sm text-red-500">This conversation could not be loaded.</div> : <>
-                                <div className="border-b border-slate-100 px-4 py-3">
-                                    <div className="font-bold text-slate-800">{activeChat.name}</div>
-                                    <div className="mt-0.5 text-xs text-slate-500">{activeChat.email}{activeChat.school ? ` · ${activeChat.school}` : ""}</div>
+                                <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+                                    <div className="min-w-0">
+                                        <div className="truncate font-bold text-slate-800">{activeChat.name}</div>
+                                        <div className="mt-0.5 truncate text-xs text-slate-500">{activeChat.email}{activeChat.phone ? ` · ${activeChat.phone}` : ""}{activeChat.school ? ` · ${activeChat.school}` : ""}</div>
+                                    </div>
+                                    {canWriteWhatsApp && <button type="button" disabled={!activeChat.phone} title={!activeChat.phone ? "This conversation has no phone number" : "Write to this customer on the linked WhatsApp account"} onClick={() => activeChat.phone && openWhatsApp({ name: activeChat.name, phone: activeChat.phone })} className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 px-3 text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"><MessageCircle size={15} /> WhatsApp</button>}
                                 </div>
                                 <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/70 p-4">
                                     {activeChat.messages.map((message, index) => <div key={`${message.createdAt}-${index}`} className={`flex ${message.role === "owner" ? "justify-end" : "justify-start"}`}>
@@ -122,11 +160,32 @@ export default function OwnerMessages() {
                             <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{m.message}</p>
                         </div><div className="flex shrink-0 flex-col gap-1.5">
                             <a href={`mailto:${m.email}`} className="flex h-8 items-center rounded-lg px-3 text-xs font-bold text-white" style={{ background: PRIMARY }}>Reply</a>
+                            {canWriteWhatsApp && <button type="button" disabled={!m.phone} title={!m.phone ? "No phone number was provided" : "Write to this contact on the linked WhatsApp account"} onClick={() => m.phone && openWhatsApp({ name: m.name || "contact", phone: m.phone })} className="flex h-8 items-center justify-center gap-1 rounded-lg border border-emerald-200 px-3 text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"><MessageCircle className="h-3.5 w-3.5" /> WhatsApp</button>}
                             {m.status === "new" && <button onClick={() => markRead.mutate(m._id)} className="flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-bold text-slate-600" style={{ border: "0.5px solid #e5e7eb" }}><Check className="h-3.5 w-3.5" /> Read</button>}
                         </div></div>
                     </div>)}
                 </div>}
             </section>
+
+            {whatsAppTarget && <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/45 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !whatsAppSending) setWhatsAppTarget(null); }}>
+                <section role="dialog" aria-modal="true" aria-labelledby="owner-whatsapp-title" className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+                    <div className="flex items-start justify-between gap-4">
+                        <div>
+                            <h3 id="owner-whatsapp-title" className="flex items-center gap-2 text-lg font-black text-slate-800"><MessageCircle className="h-5 w-5 text-emerald-700" /> Write on WhatsApp</h3>
+                            <p className="mt-1 text-sm text-slate-500">To {whatsAppTarget.name} · {whatsAppTarget.phone}</p>
+                        </div>
+                        <button type="button" disabled={whatsAppSending} aria-label="Close WhatsApp composer" onClick={() => setWhatsAppTarget(null)} className="rounded-full p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
+                    </div>
+                    <p className="mt-4 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800">This message will be sent from the WhatsApp account linked in Owner WhatsApp settings.</p>
+                    <form onSubmit={sendWhatsApp} className="mt-4 space-y-3">
+                        <label className="block text-xs font-bold text-slate-600">Message<textarea autoFocus required maxLength={4096} rows={5} value={whatsAppDraft} onChange={(event) => setWhatsAppDraft(event.target.value)} placeholder={`Write a message to ${whatsAppTarget.name}…`} className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" /></label>
+                        <div className="flex items-center justify-between gap-3">
+                            <span className="text-xs text-slate-400">{whatsAppDraft.length}/4096</span>
+                            <button type="submit" disabled={whatsAppSending || !whatsAppDraft.trim()} className="flex h-10 items-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50">{whatsAppSending ? <Loader2 size={16} className="animate-spin" /> : <Send size={15} />} Send WhatsApp</button>
+                        </div>
+                    </form>
+                </section>
+            </div>}
         </div>
     );
 }

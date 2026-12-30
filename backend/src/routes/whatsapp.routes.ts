@@ -540,4 +540,27 @@ router.get('/whatsapp/platform/info', async (req, res) => {
     catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 
+router.post('/whatsapp/platform/send', rateLimit(30, 60_000), async (req, res) => {
+    const auth = req.headers.authorization;
+    if (!auth?.startsWith('Bearer ')) return res.status(401).json({ message: 'Owner authentication required' });
+    try {
+        const decoded: any = jwt.verify(auth.split(' ')[1], process.env.OWNER_JWT_SECRET || 'owner_secret');
+        const role = String(decoded.role || '').toLowerCase();
+        if (!['super_owner', 'owner', 'support', 'sales'].includes(role)) return res.status(403).json({ message: 'Your owner role cannot send customer WhatsApp messages.' });
+    } catch { return res.status(401).json({ message: 'Invalid owner token' }); }
+    const to = normalizeWhatsAppPhone(String(req.body?.to || ''));
+    const message = String(req.body?.message || '').trim();
+    if (to.length < 8 || to.length > 15) return res.status(400).json({ message: 'Enter a valid phone number, including its country code.' });
+    if (!message) return res.status(400).json({ message: 'Write a message first.' });
+    if (message.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters.' });
+    try {
+        const status = await whatsAppManager.getStatus(PLATFORM);
+        if (status.status !== 'connected') return res.status(409).json({ message: 'The platform WhatsApp account is not connected. Link it in Owner WhatsApp settings first.' });
+        const result = await whatsAppManager.sendText(PLATFORM, to, message);
+        return res.json({ ok: true, id: result.id });
+    } catch (e: any) {
+        return res.status(502).json({ message: e?.message || 'WhatsApp message could not be sent.' });
+    }
+});
+
 export default router;

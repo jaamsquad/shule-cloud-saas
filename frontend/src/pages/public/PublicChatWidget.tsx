@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, Send, X, Loader2, CircleCheck, ArrowLeft } from "lucide-react";
 import api from "@/lib/api";
 
-type ChatSession = { id: string; accessToken: string; name: string; email: string };
+type ChatSession = { id: string; accessToken: string; name: string; email: string; phone?: string };
 type ChatMessage = { role: "visitor" | "owner"; senderName: string; text: string; createdAt: string };
 type ChatConversation = { id: string; status: string; messages: ChatMessage[] };
 const STORAGE_KEY = "shulecloud_public_chat";
@@ -14,6 +14,7 @@ export default function PublicChatWidget() {
   const [session, setSession] = useState<ChatSession | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
   const [school, setSchool] = useState("");
   const [firstMessage, setFirstMessage] = useState("");
   const [reply, setReply] = useState("");
@@ -48,8 +49,8 @@ export default function PublicChatWidget() {
     setError("");
     setSending(true);
     try {
-      const response = await api.post("/public/chat/conversations", { name, email, school, message: firstMessage });
-      const nextSession: ChatSession = { id: response.data.id, accessToken: response.data.accessToken, name: name.trim(), email: email.trim() };
+      const response = await api.post("/public/chat/conversations", { name, email, phone, school, message: firstMessage });
+      const nextSession: ChatSession = { id: response.data.id, accessToken: response.data.accessToken, name: name.trim(), email: email.trim(), phone: phone.trim() };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSession));
       setSession(nextSession);
       setFirstMessage("");
@@ -101,6 +102,7 @@ export default function PublicChatWidget() {
           <div className="rounded-xl bg-emerald-50 p-3 text-sm text-slate-700">Tell us how to reach you and our team will reply here.</div>
           <label className="block text-xs font-semibold text-slate-600">Your name<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" autoComplete="name" /></label>
           <label className="block text-xs font-semibold text-slate-600">Email address<input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" autoComplete="email" /></label>
+          <label className="block text-xs font-semibold text-slate-600">Phone number *<input required type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="e.g. +254 712 345 678" className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" autoComplete="tel" /></label>
           <label className="block text-xs font-semibold text-slate-600">School name <span className="font-normal text-slate-400">(optional)</span><input maxLength={160} value={school} onChange={(event) => setSchool(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" /></label>
           <label className="block text-xs font-semibold text-slate-600">How can we help?<textarea required maxLength={2000} rows={3} value={firstMessage} onChange={(event) => setFirstMessage(event.target.value)} className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" /></label>
           {error && <p role="alert" className="text-xs text-red-600">{error}</p>}

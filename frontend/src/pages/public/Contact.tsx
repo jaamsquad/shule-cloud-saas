@@ -14,9 +14,10 @@ export default function Contact() {
     e.preventDefault();
     setSending(true);
     try {
-      await fetch(`${import.meta.env.VITE_API_URL || "https://api.shulecloud.com"}/api/v1/onboard/contact`, {
+      const response = await fetch(`${import.meta.env.VITE_API_URL || "https://api.shulecloud.com"}/api/v1/onboard/contact`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form),
       });
+      if (!response.ok) throw new Error("Contact request could not be sent");
       setSubmitted(true);
       toast({ title: "Request received!", description: "We'll get back to you within 24 hours." });
     } catch {
@@ -63,7 +64,7 @@ export default function Contact() {
                 <div><label className="block text-xs font-bold text-slate-500 mb-1.5">School Name</label><input value={form.school} onChange={(e) => set("school", e.target.value)} placeholder="International Academy" className={field} /></div>
               </div>
               <div><label className="block text-xs font-bold text-slate-500 mb-1.5">Work Email</label><input type="email" required value={form.email} onChange={(e) => set("email", e.target.value)} placeholder="jane@school.ac.ke" className={field} /></div>
-              <div><label className="block text-xs font-bold text-slate-500 mb-1.5">Phone</label><input value={form.phone} onChange={(e) => set("phone", e.target.value)} placeholder="07XX XXX XXX" className={field} /></div>
+              <div><label className="block text-xs font-bold text-slate-500 mb-1.5">Phone *</label><input required type="tel" autoComplete="tel" value={form.phone} onChange={(e) => set("phone", e.target.value)} placeholder="07XX XXX XXX" className={field} /></div>
               <div><label className="block text-xs font-bold text-slate-500 mb-1.5">How can we help?</label><textarea required value={form.message} onChange={(e) => set("message", e.target.value)} rows={4} placeholder="Tell us about your institution's needs…" className="w-full px-4 py-3 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#158066]" /></div>
               <button type="submit" disabled={sending} className="inline-flex items-center gap-2 px-6 py-3 font-bold text-white rounded-lg disabled:opacity-60" style={{ background: TEAL }}>
                 <Send className="w-4 h-4" /> {sending ? "Sending…" : "Send Message"}

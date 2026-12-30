@@ -797,9 +797,10 @@ export const submitContactMessage = async (req: Request, res: Response) => {
     try {
         const db = getDb();
         const { name, school, email, phone, message } = req.body || {};
-        if (!name || !email || !message) return res.status(400).json({ message: 'Name, email and message are required' });
+        const phoneNumber = String(phone || '').trim();
+        if (!name || !email || !phoneNumber || !message) return res.status(400).json({ message: 'Name, email, phone and message are required' });
         await db.collection('contact_messages').insertOne({
-            name, school: school || '', email, phone: phone || '', message,
+            name, school: school || '', email, phone: phoneNumber, message,
             status: 'new', createdAt: new Date(),
         });
         return res.status(201).json({ ok: true });

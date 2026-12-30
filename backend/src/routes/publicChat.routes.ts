@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { getMetaDb } from '../lib/mongodb';
+import { normalizeWhatsAppPhone } from '../services/whatsapp/inbox.service';
 
 const router = Router();
 const collection = () => getMetaDb().collection('public_chat_conversations');
@@ -26,6 +27,7 @@ const publicConversation = (row: any) => ({
     id: String(row._id),
     name: row.name,
     email: row.email,
+    phone: row.phoneDisplay || row.phone || '',
     school: row.school || '',
     status: row.status || 'open',
     createdAt: row.createdAt,
@@ -44,14 +46,17 @@ router.post('/conversations', async (req: Request, res: Response) => {
     try {
         const name = String(req.body?.name || '').trim().slice(0, 120);
         const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 254);
+        const phoneDisplay = String(req.body?.phone || '').trim().slice(0, 40);
+        const phone = normalizeWhatsAppPhone(phoneDisplay);
         const school = String(req.body?.school || '').trim().slice(0, 160);
         const text = String(req.body?.message || '').trim().slice(0, 2000);
-        if (!name || !email || !text) return res.status(400).json({ message: 'Name, email and a message are required.' });
+        if (!name || !email || !phoneDisplay || !text) return res.status(400).json({ message: 'Name, email, phone number and a message are required.' });
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ message: 'Enter a valid email address.' });
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Enter a valid phone number, including its country code.' });
         const accessToken = crypto.randomBytes(32).toString('hex');
         const now = new Date();
         const doc = {
-            name, email, school, visitorTokenHash: tokenHash(accessToken),
+            name, email, phone, phoneDisplay, school, visitorTokenHash: tokenHash(accessToken),
             status: 'open', unreadForOwner: 1,
             messages: [{ role: 'visitor', senderName: name, text, createdAt: now }],
             createdAt: now, updatedAt: now,
@@ -96,7 +101,7 @@ router.get('/owner/conversations', async (req: Request, res: Response) => {
     try {
         const rows = await collection().find({}, { projection: { visitorTokenHash: 0 } }).sort({ updatedAt: -1 }).limit(100).toArray();
         return res.json(rows.map((row: any) => ({
-            id: String(row._id), name: row.name, email: row.email, school: row.school || '',
+            id: String(row._id), name: row.name, email: row.email, phone: row.phoneDisplay || row.phone || '', school: row.school || '',
             status: row.status || 'open', unread: Number(row.unreadForOwner || 0),
             createdAt: row.createdAt, updatedAt: row.updatedAt,
             lastMessage: row.messages?.[row.messages.length - 1]?.text || '',

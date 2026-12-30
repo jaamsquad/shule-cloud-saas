@@ -16,6 +16,7 @@ const questionSchema = z.object({
     type: z.enum(questionTypes),
     required: z.boolean().default(false),
     options: z.array(z.string().trim().min(1).max(120)).max(30).default([]),
+    page: z.number().int().min(0).max(19).default(0),
 }).superRefine((question, ctx) => {
     if (['single_choice', 'multiple_choice'].includes(question.type) && question.options.length < 2) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'Add at least two choices.' });
@@ -25,7 +26,9 @@ const questionSchema = z.object({
 const surveySchema = z.object({
     title: z.string().trim().min(3).max(140),
     description: z.string().trim().max(1000).default(''),
+    kind: z.enum(['survey', 'feedback']).default('survey'),
     questions: z.array(questionSchema).min(1).max(40),
+    pagesEnabled: z.boolean().default(false),
 }).superRefine((survey, ctx) => {
     const ids = survey.questions.map(question => question.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['questions'], message: 'Question IDs must be unique.' });
@@ -54,7 +57,9 @@ const ensureIndexes = async (db: Db) => {
 const objectId = (value: string) => ObjectId.isValid(value) ? new ObjectId(value) : null;
 const publicSurvey = (survey: any) => ({
     id: String(survey._id), title: survey.title, description: survey.description || '',
-    questions: survey.questions || [], status: survey.status || 'active',
+    kind: survey.kind === 'feedback' ? 'feedback' : 'survey',
+    questions: (survey.questions || []).map((question: any) => ({ ...question, page: Number.isInteger(question.page) ? question.page : 0 })),
+    pagesEnabled: survey.pagesEnabled === true, status: survey.status || 'active',
     createdAt: survey.createdAt, updatedAt: survey.updatedAt,
 });
 
