@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         configureWebView()
         configureCookies()
         setupClients { keepSplash = false }
+        setupPullToRefresh()
         setupDownloads()
         setupBack()
         setupErrorRetry()
@@ -402,8 +403,8 @@ class MainActivity : AppCompatActivity() {
     private fun configureCookies() = with(CookieManager.getInstance()) {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(webView, true)     // subdomain redirects, etc.
-        // Cookies persist by default; we only flush, never clear automatically.
-        flush()
+        // WebView persists cookies automatically. Avoid a synchronous disk flush
+        // during startup; flush once when the activity pauses instead.
     }
 
     private fun setupClients(onFirstPaint: () -> Unit) {
@@ -411,11 +412,14 @@ class MainActivity : AppCompatActivity() {
             onPageStarted = { binding.progressBar.show(); onFirstPaint() },
             onPageFinished = { url ->
                 binding.progressBar.hide()
-                CookieManager.getInstance().flush()
+                binding.swipeRefresh.isRefreshing = false
                 rememberSchoolFromUrl(url)
                 injectBridges()
             },
-            onError = { showError(it) },
+            onError = {
+                binding.swipeRefresh.isRefreshing = false
+                showError(it)
+            },
             openExternal = ::openInExternalBrowser,
             downloadDoc = ::downloadDocumentUrl
         )
@@ -522,6 +526,24 @@ class MainActivity : AppCompatActivity() {
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
+            }
+        }
+    }
+
+    /** Reload the current school page when the user pulls down at the top. */
+    private fun setupPullToRefresh() {
+        binding.swipeRefresh.setColorSchemeResources(R.color.purple)
+        binding.swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            webView.canScrollVertically(-1)
+        }
+        binding.swipeRefresh.setOnRefreshListener {
+            if (!NetworkUtil.isOnline(this)) {
+                binding.swipeRefresh.isRefreshing = false
+                showError(ErrorType.NO_INTERNET)
+            } else if (webView.url != null) {
+                webView.reload()
+            } else {
+                webView.loadUrl(AppConfig.launchUrl(this))
             }
         }
     }
