@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'crypto';
 import { Router, Request, Response } from 'express';
 import { ObjectId } from 'mongodb';
 import { enforceCrud } from '../lib/permissions';
-import { allocateNumber } from '../lib/idNumbering';
+import { allocateNumber, setStudentNumber, studentNumberOf, studentNumberQuery } from '../lib/idNumbering';
 import { publicAppUrl, readToken, schoolFromSlug, signToken } from '../lib/verifyDocs';
 import { sendWhatsApp } from '../services/communications.service';
 import { normalizeWhatsAppPhone } from '../services/whatsapp/inbox.service';
@@ -55,26 +55,35 @@ router.post('/admissions/:id/offer-notification', enforceCrud('students', 'updat
         const studentIds: any[] = [studentId];
         if (ObjectId.isValid(studentId)) studentIds.push(new ObjectId(studentId));
         const student: any = studentId ? await db.collection('students').findOne({ _id: { $in: studentIds } }).catch(() => null) : null;
-        let admissionNumber = clean(
-            student?.registrationNo || student?.registrationNumber || student?.regNo || student?.admNo || student?.admissionNo || admission.admissionNumber || admission.applicationNo,
-            80,
-        );
-        if (student && !String(student.registrationNo || student.regNo || student.admNo || student.admissionNo || '').trim()) {
-            const generated = await allocateNumber(db, 'student');
-            if (generated) {
-                await db.collection('students').updateOne({ _id: student._id, $or: [{ registrationNo: { $exists: false } }, { registrationNo: '' }, { registrationNo: null }] }, { $set: {
-                    registrationNo: generated,
-                    admNo: student.admNo || generated,
-                    portalUsername: student.portalUsername || generated,
-                    portalPassword: student.portalPassword || `shule@${generated.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`,
-                    credentialsGenerated: true,
-                    lastPasswordReset: student.lastPasswordReset || new Date().toISOString(),
-                    updatedAt: new Date(),
-                } });
-                admissionNumber = generated;
-                await db.collection('admissions').updateOne({ _id: id }, { $set: { admissionNumber: generated } });
-            }
+        const manuallyEnteredNumber = clean(req.body?.admissionNumber, 80);
+        let admissionNumber = manuallyEnteredNumber || clean(studentNumberOf(student) || admission.admissionNumber, 80);
+        let generatedNumber = false;
+        if (!admissionNumber) {
+            admissionNumber = await allocateNumber(db, 'student', true) || '';
+            generatedNumber = !!admissionNumber;
         }
+        if (!admissionNumber) return res.status(503).json({ message: 'Could not allocate an admission number. Check the school numbering settings and retry.' });
+        const duplicateFilter: any = studentNumberQuery(admissionNumber);
+        if (student?._id) duplicateFilter._id = { $ne: student._id };
+        const duplicate = await db.collection('students').findOne(duplicateFilter, { projection: { _id: 1 } });
+        if (duplicate) return res.status(409).json({ message: `Admission / registration number ${admissionNumber} is already in use.` });
+        const escapedAdmissionNumber = admissionNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const duplicateAdmission = await db.collection('admissions').findOne({
+            _id: { $ne: id }, admissionNumber: { $regex: `^${escapedAdmissionNumber}$`, $options: 'i' },
+        }, { projection: { _id: 1 } });
+        if (duplicateAdmission) return res.status(409).json({ message: `Admission / registration number ${admissionNumber} is already assigned to another admission.` });
+        if (student) {
+            const numberFields: any = {};
+            setStudentNumber(numberFields, admissionNumber);
+            if (generatedNumber) {
+                numberFields.portalUsername = student.portalUsername || admissionNumber;
+                numberFields.portalPassword = student.portalPassword || `shule@${admissionNumber.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+                numberFields.credentialsGenerated = true;
+                numberFields.lastPasswordReset = student.lastPasswordReset || new Date().toISOString();
+            }
+            await db.collection('students').updateOne({ _id: student._id }, { $set: { ...numberFields, updatedAt: new Date() } });
+        }
+        await db.collection('admissions').updateOne({ _id: id }, { $set: { admissionNumber } });
         const studentName = clean(admission.applicantName || admission.studentName || student?.studentName || student?.name, 100) || 'your child';
         const className = clean(admission.enrolledClass || admission.classApplied || student?.studentClass || student?.currentClass, 80);
 
@@ -142,8 +151,8 @@ router.get('/public/admission-offers/:school/:token', async (req: Request, res: 
             application: {
                 applicantName: admission.applicantName || admission.studentName || '',
                 firstName: admission.firstName || '',
-                applicationNo: admission.applicationNo || admission.admissionNumber || '',
-                admissionNumber: student?.registrationNo || student?.registrationNumber || student?.regNo || student?.admNo || student?.admissionNo || admission.admissionNumber || admission.applicationNo || '',
+                applicationNo: admission.applicationNo || '',
+                admissionNumber: studentNumberOf(student) || admission.admissionNumber || '',
                 dob: admission.dob || '',
                 parentName: admission.parentName || '',
                 className: admission.enrolledClass || admission.classApplied || '',

@@ -8,7 +8,15 @@ import '../models/gps_point.dart';
 class GpsQueue {
   Box<GpsPoint> get _box => Hive.box<GpsPoint>(StorageKeys.gpsQueueBox);
 
-  Future<void> add(GpsPoint p) => _box.add(p);
+  Future<void> add(GpsPoint p) async {
+    await _box.add(p);
+    final overflow = _box.length - TrackingConfig.maxQueuedPoints;
+    if (overflow > 0) {
+      // Keep a bounded, recent trail during long outages instead of letting
+      // a two-second stream exhaust device storage with stale fixes.
+      await _box.deleteAll(_box.keys.take(overflow).toList());
+    }
+  }
 
   int get length => _box.length;
 

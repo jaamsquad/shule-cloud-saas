@@ -58,8 +58,8 @@ lib/
 |---|---|
 | **Auth** | JWT stored in `flutter_secure_storage`; auto-login on splash; 401 → silent refresh + retry in `ApiClient`. |
 | **Trip lifecycle** | `TripController` enforces valid transitions (Not Started → Started → Paused ⇄ Started → Completed). Invalid ones (e.g. End before Start) are rejected. |
-| **Background GPS** | `BackgroundTrackingService` runs a foreground service; samples every ~8s / 25m; keeps running when locked/minimised; stops on End Trip or logout. |
-| **Offline** | Failed location posts go to a Hive queue (`GpsQueue`); flushed in batches by `TrackingUploader` the moment connectivity returns (wired in `main.dart`). No data is lost. |
+| **Background GPS** | `BackgroundTrackingService` runs a foreground service and requests high-accuracy GPS fixes every 2 seconds with no movement threshold; it keeps running when locked/minimised and stops on End Trip or logout. Android may still delay fixes when GPS is obstructed or the OS restricts the device. |
+| **Offline** | Failed location posts go to a bounded Hive queue (`GpsQueue`); queued samples are flushed in batches when connectivity returns. The queue retains the latest 1,500 fixes (about 50 minutes at a 2-second cadence). |
 | **Boarding** | Swipe (flutter_slidable) or detail-screen buttons; optimistic UI with revert-on-failure. |
 | **QR** | `mobile_scanner` → `POST /students/scan` → Board/Drop. |
 | **Inspection** | Configurable gate — the dashboard blocks Start Trip until the checklist is complete (toggle in Settings). |

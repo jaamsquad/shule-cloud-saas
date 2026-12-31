@@ -20,8 +20,9 @@ const example = (r: NumberingRule, n: number) =>
 
 const SEPARATORS = [{ v: "", l: "None" }, { v: "-", l: "Dash ( - )" }, { v: "/", l: "Slash ( / )" }, { v: "_", l: "Underscore ( _ )" }];
 
-function RuleCard({ title, hint, rule, onChange, disabled }: { title: string; hint: string; rule: NumberingRule; onChange: (r: NumberingRule) => void; disabled: boolean }) {
-    const set = (patch: Partial<NumberingRule>) => onChange({ ...rule, ...patch });
+function RuleCard({ title, hint, rule, onChange, disabled, alwaysEnabled = false }: { title: string; hint: string; rule: NumberingRule; onChange: (r: NumberingRule) => void; disabled: boolean; alwaysEnabled?: boolean }) {
+    const isEnabled = alwaysEnabled || rule.enabled;
+    const set = (patch: Partial<NumberingRule>) => onChange({ ...rule, ...patch, ...(alwaysEnabled ? { enabled: true } : {}) });
     const input = "h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#5C67F2] text-sm bg-white font-medium text-gray-700 w-full disabled:bg-gray-50";
     return (
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
@@ -30,13 +31,13 @@ function RuleCard({ title, hint, rule, onChange, disabled }: { title: string; hi
                     <h3 className="font-black text-gray-800">{title}</h3>
                     <p className="text-xs text-gray-400 mt-0.5">{hint}</p>
                 </div>
-                <label className="flex items-center gap-2 text-sm font-bold text-gray-600 cursor-pointer select-none">
+                {alwaysEnabled ? <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">Always on</span> : <label className="flex items-center gap-2 text-sm font-bold text-gray-600 cursor-pointer select-none">
                     <input type="checkbox" checked={rule.enabled} disabled={disabled} onChange={e => set({ enabled: e.target.checked })} className="w-4 h-4 accent-[#5C67F2]" />
                     Generate automatically
-                </label>
+                </label>}
             </div>
 
-            <div className={`mt-5 grid grid-cols-2 md:grid-cols-5 gap-4 transition-opacity ${rule.enabled ? "" : "opacity-40 pointer-events-none"}`}>
+            <div className={`mt-5 grid grid-cols-2 md:grid-cols-5 gap-4 transition-opacity ${isEnabled ? "" : "opacity-40 pointer-events-none"}`}>
                 <div>
                     <label className="block text-[11px] font-bold text-gray-500 mb-1">Prefix</label>
                     <input value={rule.prefix} disabled={disabled} maxLength={12} onChange={e => set({ prefix: e.target.value.replace(/[^A-Za-z0-9]/g, "").toUpperCase() })} placeholder="e.g. KHS" className={input} />
@@ -68,7 +69,7 @@ function RuleCard({ title, hint, rule, onChange, disabled }: { title: string; hi
                 <Hash className="w-4 h-4 text-slate-400" />
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Next ones</span>
                 <span className="font-mono text-sm font-black text-[#5C67F2]">
-                    {rule.enabled ? [0, 1, 2].map(i => example(rule, rule.next + i)).join("  ·  ") : "Automatic numbering is off — numbers are typed in by hand."}
+                    {isEnabled ? [0, 1, 2].map(i => example(rule, rule.next + i)).join("  ·  ") : "Automatic numbering is off — numbers are typed in by hand."}
                 </span>
             </div>
         </div>
@@ -82,15 +83,16 @@ export default function NumberingSettings() {
     const [form, setForm] = useState<NumberingConfig | null>(null);
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => { if (data && !form) setForm({ student: data.student, staff: data.staff }); }, [data, form]);
+    useEffect(() => { if (data && !form) setForm({ student: { ...data.student, enabled: true }, staff: data.staff }); }, [data, form]);
 
     const save = async () => {
         if (!form) return;
         setSaving(true);
         try {
-            const res = await api.put("/settings/numbering", form);
+            const payload = { ...form, student: { ...form.student, enabled: true } };
+            const res = await api.put("/settings/numbering", payload);
             qc.setQueryData(NUMBERING_KEY, res.data);
-            setForm({ student: res.data.student, staff: res.data.staff });
+            setForm({ student: { ...res.data.student, enabled: true }, staff: res.data.staff });
             toast.success("Registration number settings saved");
         } catch (e: any) {
             toast.error(e.response?.data?.message || "Failed to save settings");

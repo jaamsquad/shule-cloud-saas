@@ -501,7 +501,7 @@ router.get('/driver/notifications', authed(async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 // These are consumed by the admin portal's Transport → Live Tracking page.
 // "Online" = the bus reported a position within the last ONLINE_WINDOW ms.
-const ONLINE_WINDOW_MS = 2 * 60 * 1000; // 2 minutes
+const ONLINE_WINDOW_MS = 30 * 1000; // about 15 missed two-second GPS reports
 
 // GET /transport/live/buses → every bus's latest position + online status + the
 // driver/route it belongs to. Joins bus_positions (live) with transport_zones.
@@ -522,7 +522,7 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
         if (driverNames.length) staffFilters.push({ employeeName: { $in: driverNames } }, { name: { $in: driverNames } });
         const [positions, staff, studentCounts] = await Promise.all([
             database.collection('bus_positions').find({}, { projection: {
-                busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1,
+                busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, accuracy: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1,
             } }).toArray().catch(() => []),
             staffFilters.length ? database.collection('staff').find({ $or: staffFilters }, { projection: {
                 employeeName: 1, name: 1, firstName: 1, lastName: 1, phone: 1, photo: 1, avatar: 1, staffPhoto: 1,
@@ -573,6 +573,7 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 lng: pos?.lng ?? null,
                 speed: pos?.speed ?? null,      // m/s
                 heading: pos?.heading ?? null,
+                accuracy: pos?.accuracy ?? null, // metres, reported by the driver's GPS fix
                 battery: pos?.battery ?? null,
                 tripId: pos?.tripId || null,
             };
@@ -588,6 +589,7 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                     online: updatedAt > 0 && (now - updatedAt) < ONLINE_WINDOW_MS,
                     lastSeen: updatedAt ? new Date(updatedAt).toISOString() : null,
                     lat: p.lat ?? null, lng: p.lng ?? null, speed: p.speed ?? null, heading: p.heading ?? null,
+                    accuracy: p.accuracy ?? null,
                     battery: p.battery ?? null, tripId: p.tripId || null,
                 });
             }

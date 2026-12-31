@@ -11,10 +11,12 @@ class TripController extends StateNotifier<Trip> {
   final Ref _ref;
   TripController(this._ref) : super(Trip.empty);
 
-  bool get canStart => state.state == TripState.notStarted || state.state == TripState.completed;
+  bool get canStart =>
+      state.state == TripState.notStarted || state.state == TripState.completed;
   bool get canPause => state.state == TripState.started;
   bool get canResume => state.state == TripState.paused;
-  bool get canEnd => state.state == TripState.started || state.state == TripState.paused;
+  bool get canEnd =>
+      state.state == TripState.started || state.state == TripState.paused;
 
   Future<void> start(String routeId) async {
     if (!canStart) return;
@@ -23,7 +25,11 @@ class TripController extends StateNotifier<Trip> {
 
     // Ensure we can actually track before starting.
     final ok = await _ref.read(locationServiceProvider).ensurePermissions();
-    if (!ok) throw StateError('Location permission is required to start a trip.');
+    if (!ok) {
+      throw StateError(
+        'Turn on Location to start live trip tracking. Precise location gives the best results.',
+      );
+    }
 
     final trip = await _ref.read(tripRepoProvider).start(routeId);
     state = trip.copyWith(state: TripState.started, startedAt: DateTime.now());

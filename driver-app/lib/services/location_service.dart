@@ -7,30 +7,34 @@ import '../models/gps_point.dart';
 class LocationService {
   final Battery _battery = Battery();
 
-  /// Ensures location services are on and foreground+background permission is
-  /// granted. Returns true when we may track.
+  /// Ensures location services are on and permission is granted. Android
+  /// reports accuracy as `unknown`; iOS can explicitly report reduced accuracy.
   Future<bool> ensurePermissions() async {
     if (!await Geolocator.isLocationServiceEnabled()) return false;
     var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) {
       perm = await Geolocator.requestPermission();
     }
-    if (perm == LocationPermission.deniedForever || perm == LocationPermission.denied) {
+    if (perm == LocationPermission.deniedForever ||
+        perm == LocationPermission.denied) {
       return false;
     }
-    return true;
+    return await Geolocator.getLocationAccuracy() !=
+        LocationAccuracyStatus.reduced;
   }
 
-  /// A throttled position stream (distance-filtered per [TrackingConfig]).
+  /// High-accuracy Android stream tuned for the two-second trip cadence.
   Stream<Position> positionStream() => Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+        locationSettings: AndroidSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
           distanceFilter: TrackingConfig.distanceFilterMeters,
+          intervalDuration: TrackingConfig.interval,
         ),
       );
 
   Future<Position> current() => Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
+        desiredAccuracy: LocationAccuracy.bestForNavigation,
+        timeLimit: const Duration(seconds: 15),
       );
 
   /// Build a [GpsPoint] from a raw [Position] + current trip/driver/bus ids.

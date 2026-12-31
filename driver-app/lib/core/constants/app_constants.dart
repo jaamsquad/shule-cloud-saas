@@ -64,11 +64,12 @@ class StorageKeys {
   static const String prefBoardingMode = 'boarding_mode';
 }
 
-/// Tracking tunables (spec: every 5–10s or 20–50m).
+/// Live-trip tracking cadence and offline retention.
 class TrackingConfig {
   TrackingConfig._();
-  static const Duration interval = Duration(seconds: 8);
-  static const int distanceFilterMeters = 25;
+  static const Duration interval = Duration(seconds: 2);
+  static const int distanceFilterMeters = 0;
   static const int batchFlushSize = 20;
+  static const int maxQueuedPoints = 1500;
   static const Duration retryBackoff = Duration(seconds: 15);
 }

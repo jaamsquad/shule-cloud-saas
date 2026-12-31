@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import { useSchoolBrand } from "@/lib/printDoc";
 import { outputHtmlDoc } from "@/lib/pdfDoc";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { useNumbering } from "./NumberingSettings";
 import { normAdmission, AdmissionView as AV } from "./admissionShape";
 
 const STATUS: Record<string, string> = {
@@ -25,9 +24,6 @@ export default function AdmissionView() {
     const qc = useQueryClient();
     const school = useSchoolBrand();
     const me = useCurrentUser();
-    const { data: numbering } = useNumbering();
-    const autoReg = !!(numbering as any)?.student?.enabled;
-
     const { data: raw, isLoading } = useQuery<any>({ queryKey: ["admission", id], enabled: !!id, queryFn: async () => (await api.get(`/admissions/${id}`)).data });
     const { data: v2Classes = [] } = useQuery<any[]>({ queryKey: ["v2_classes_add"], queryFn: async () => (await api.get("/v2/classes")).data || [] });
     const { data: v2Streams = [] } = useQuery<any[]>({ queryKey: ["v2_streams_all"], queryFn: async () => (await api.get("/v2/streams")).data || [] });
@@ -58,7 +54,8 @@ export default function AdmissionView() {
         toast.success("Approved and signed");
         if (String(a.source || "").toLowerCase() === "whatsapp") {
             try {
-                const result = (await api.post(`/admissions/${id}/offer-notification`)).data;
+                const result = (await api.post(`/admissions/${id}/offer-notification`, { admissionNumber: enroll.reg.trim() || undefined })).data;
+                if (result?.admissionNumber) setEnroll(e => ({ ...e, reg: String(result.admissionNumber) }));
                 if (result?.sent) toast.success("Admission number and offer letter link sent on WhatsApp");
                 else toast.error(result?.message || "WhatsApp offer could not be sent. Retry from this admission record.");
             } catch (error: any) {
@@ -71,7 +68,7 @@ export default function AdmissionView() {
     };
 
     const offerNotification = useMutation({
-        mutationFn: async () => (await api.post(`/admissions/${id}/offer-notification`)).data,
+        mutationFn: async () => (await api.post(`/admissions/${id}/offer-notification`, { admissionNumber: enroll.reg.trim() || undefined })).data,
         onSuccess: result => result?.sent
             ? toast.success("Admission number and offer letter link sent on WhatsApp")
             : toast.error(result?.message || "The WhatsApp offer message could not be sent. You can retry here."),
@@ -116,11 +113,11 @@ export default function AdmissionView() {
             if (!a) return { sid: "", sentOffer: null };
             const link = resolveClass(enroll.cls);
             if (!link) throw new Error("Choose the class to enrol the student in.");
-            const reg = enroll.reg.trim();
+            const reg = enroll.reg.trim() || String(raw?.admissionNumber || "").trim();
             const rel = normTxt(a.relation);
             const student: any = {
                 studentName: a.name, firstName: a.firstName, lastName: a.lastName, gender: a.gender, dob: a.dob, address: a.address, previousSchool: a.previousSchool,
-                registrationNo: reg, admissionDate: enroll.date, ...link,
+                registrationNo: reg || undefined, admNo: reg || undefined, admissionDate: enroll.date, ...link,
                 boarding: a.boarding, phone: a.studentPhone, email: a.studentEmail,
                 birthCertNo: a.birthCertNo, upi: a.upi, shaNumber: a.shaNumber, placeOfBirth: a.placeOfBirth,
                 nationality: a.nationality, religion: a.religion, bloodGroup: a.bloodGroup, orphanStatus: a.orphanStatus, cast: a.cast, osc: a.osc,
@@ -145,7 +142,15 @@ export default function AdmissionView() {
                 const r = await api.post("/students", student);
                 sid = String(r.data?._id || r.data?.data?._id || r.data?.insertedId || r.data?.id || "");
             }
-            await api.patch(`/admissions/${id}`, { status: "Enrolled", studentId: sid, enrolledClass: link.studentClass, enrolledAt: new Date().toISOString() });
+            let admissionNumber = reg;
+            if (sid) {
+                const saved: any = (await api.get(`/students/${sid}`)).data;
+                admissionNumber = String(saved?.registrationNo || saved?.registrationNumber || saved?.regNo || saved?.admNo || saved?.admissionNo || admissionNumber).trim();
+            }
+            await api.patch(`/admissions/${id}`, {
+                status: "Enrolled", studentId: sid, enrolledClass: link.studentClass,
+                enrolledAt: new Date().toISOString(), ...(admissionNumber ? { admissionNumber } : {}),
+            });
             let sentOffer: any = null;
             if (String(a.source || "").toLowerCase() === "whatsapp") {
                 try { sentOffer = (await api.post(`/admissions/${id}/offer-notification`)).data; }
@@ -269,6 +274,7 @@ export default function AdmissionView() {
                         <h3 className="text-lg font-black text-slate-900 flex items-center gap-2"><ShieldCheck className="w-5 h-5 text-emerald-500" /> Approve &amp; sign</h3>
                         <p className="text-xs text-slate-400 mt-1">Your name and position will appear on the admission letter.</p>
                         <div className="mt-4 space-y-3">
+                            <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Admission / registration number</label><input value={enroll.reg} onChange={e => setEnroll({ ...enroll, reg: e.target.value })} placeholder="Generated automatically if left blank" className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /><p className="mt-1 text-[11px] text-slate-400">Enter one manually or leave blank to generate it. The same number is used for admission and registration.</p></div>
                             <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Approved by</label><input value={sign.by} onChange={e => setSign({ ...sign, by: e.target.value })} className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /></div>
                             <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Position</label><select value={sign.title} onChange={e => setSign({ ...sign, title: e.target.value })} className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white">{TITLES.map(t => <option key={t}>{t}</option>)}</select></div>
                             <label className="flex items-start gap-2 text-sm text-slate-600"><input type="checkbox" className="mt-1" checked={sign.confirm} onChange={e => setSign({ ...sign, confirm: e.target.checked })} /> I approve this admission and sign it electronically.</label>
@@ -294,7 +300,7 @@ export default function AdmissionView() {
                                         : <option key={g.name} value={g.name}>{g.name}</option>)}
                                 </select>
                                 {a.classApplied && <p className="text-[11px] text-slate-400 mt-1">Applied for: {a.classApplied}</p>}</div>
-                            <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Registration no.</label><input value={enroll.reg} onChange={e => setEnroll({ ...enroll, reg: e.target.value })} placeholder={autoReg ? "Automatic — leave blank" : "e.g. BS120"} className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /></div>
+                            <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Admission / registration number</label><input value={enroll.reg} onChange={e => setEnroll({ ...enroll, reg: e.target.value })} placeholder="Generated automatically if left blank" className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /><p className="mt-1 text-[11px] text-slate-400">This is one number used as both the admission and registration number.</p></div>
                             <div><label className="block text-[11px] font-bold text-slate-500 mb-1">Date of admission</label><input type="date" value={enroll.date} onChange={e => setEnroll({ ...enroll, date: e.target.value })} className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm" /></div>
                             <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={enroll.letter} onChange={e => setEnroll({ ...enroll, letter: e.target.checked })} /> Print the admission letter after enrolling</label>
                         </div>

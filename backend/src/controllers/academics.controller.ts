@@ -3,7 +3,7 @@ import { getMetaDb } from '../lib/mongodb';
 import { Db, ObjectId } from 'mongodb';
 import { syncParentToStudents, syncStudentToParents } from '../services/parent-student-sync.service';
 import { resolveScope, scopeForCollection, mergeFilter } from '../lib/dataScope';
-import { applyAutoNumber } from '../lib/idNumbering';
+import { allocateNumber, applyAutoNumber, setStudentNumber, studentNumberOf, studentNumberQuery } from '../lib/idNumbering';
 import { resolveGrading, meanGradeFromScale } from '../lib/grading';
 import { genderCompositionFor, genderViolation } from '../lib/genderPolicy';
 
@@ -69,8 +69,21 @@ export const bulkCreate = (collectionName: string) => async (req: Request, res: 
         }
 
         const docs = items.map((i: any) => ({ ...i, createdAt: new Date() }));
-        // Rows with no registration / employee number get the next automatic one (when switched on in settings).
-        for (const d of docs) await applyAutoNumber(db, collectionName, d);
+        // Students get one canonical number when blank; staff numbering follows its setting.
+        for (const d of docs) await applyAutoNumber(db, collectionName, d, collectionName === 'students');
+        if (collectionName === 'students') {
+            const seen = new Set<string>();
+            for (const doc of docs) {
+                const number = studentNumberOf(doc);
+                if (!number) continue;
+                const key = number.toLocaleLowerCase();
+                if (seen.has(key)) return res.status(409).json({ message: `Admission / registration number ${number} is repeated in this import.` });
+                const duplicate = await db.collection('students').findOne(studentNumberQuery(number), { projection: { _id: 1 } });
+                if (duplicate) return res.status(409).json({ message: `Admission / registration number ${number} is already in use.` });
+                seen.add(key);
+                setStudentNumber(doc, number);
+            }
+        }
         const result = await db.collection(collectionName).insertMany(docs);
         // Auto-create linked Parent records (Father/Mother) for imported students.
         if (collectionName === 'students') {
@@ -134,7 +147,15 @@ export const createItem = (collectionName: string) => async (req: Request, res: 
             }
         }
 
-        await applyAutoNumber(db, collectionName, data);   // automatic registration / employee number, if enabled
+        await applyAutoNumber(db, collectionName, data, collectionName === 'students');   // student numbers are generated when none is supplied
+        if (collectionName === 'students') {
+            const number = studentNumberOf(data);
+            if (number) {
+                const duplicate = await db.collection('students').findOne(studentNumberQuery(number), { projection: { _id: 1 } });
+                if (duplicate) return res.status(409).json({ message: `Admission / registration number ${number} is already in use.` });
+                setStudentNumber(data, number);
+            }
+        }
         const result = await db.collection(collectionName).insertOne(data);
         // Keep Parents module and student father/mother fields in sync.
         if (collectionName === 'parents') syncParentToStudents(db, { ...data, _id: result.insertedId }).catch(() => {});
@@ -199,6 +220,30 @@ export const updateItem = (collectionName: string) => async (req: Request, res: 
         const { id } = req.params;
         const data = { ...req.body, updatedAt: new Date() };
         delete data._id;
+        const itemId = new ObjectId(id);
+
+        if (collectionName === 'students') {
+            const existing: any = await db.collection('students').findOne({ _id: itemId });
+            if (!existing) return res.status(404).json({ message: 'Item not found' });
+
+            // Admission and registration number are one identifier. A typed value
+            // wins; otherwise preserve the current value; only a missing number is
+            // allocated. This keeps admission conversion from blanking a number.
+            const requestedNumber = studentNumberOf(req.body);
+            const existingNumber = studentNumberOf(existing);
+            const number = requestedNumber || existingNumber || await allocateNumber(db, 'student', true);
+            if (number) {
+                const duplicate = await db.collection('students').findOne({ _id: { $ne: itemId }, ...studentNumberQuery(number) }, { projection: { _id: 1 } });
+                if (duplicate) return res.status(409).json({ message: `Admission / registration number ${number} is already in use.` });
+                setStudentNumber(data, number);
+                if (!requestedNumber && !existingNumber) {
+                    data.portalUsername = number;
+                    data.portalPassword = `shule@${number.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+                    data.credentialsGenerated = true;
+                    data.lastPasswordReset = new Date().toISOString();
+                }
+            }
+        }
         // A subject's name is locked to its catalog entry (Subjects → Subjects we offer) —
         // only its code/short code/classification may be edited here.
         if (collectionName === 'subjects') delete data.name;
@@ -225,14 +270,14 @@ export const updateItem = (collectionName: string) => async (req: Request, res: 
         }
 
         const result = await db.collection(collectionName).updateOne(
-            { _id: new ObjectId(id) },
+            { _id: itemId },
             { $set: data }
         );
 
         if (result.matchedCount === 0) return res.status(404).json({ message: 'Item not found' });
         // Two-way parent ↔ student sync on save.
         if (collectionName === 'parents') { const p = await db.collection('parents').findOne({ _id: new ObjectId(id) }); if (p) syncParentToStudents(db, p).catch(() => {}); }
-        if (collectionName === 'students') { const s = await db.collection('students').findOne({ _id: new ObjectId(id) }); if (s) syncStudentToParents(db, id, s).catch(() => {}); }
+        if (collectionName === 'students') { const s = await db.collection('students').findOne({ _id: itemId }); if (s) syncStudentToParents(db, id, s).catch(() => {}); }
         // Audit data-access / reporting-officer changes (Data Access Control logging).
         if (collectionName === 'staff' && (req.body.dataAccess !== undefined || req.body.reportsTo !== undefined)) {
             const actor = (req as any).tenantContext?.user || {};

@@ -72,6 +72,21 @@ export default function AppSidebar() {
     return allowed.includes(item.moduleKey) || access.canModule(item.moduleKey);
   });
 
+  const canSeeChild = (item: any, child: any) => {
+    if (isPlanLocked(child.planModule)) return false;
+    if (perms.isAdmin) return true;
+    const granted = perms.permissions || [];
+    const wildcard = granted.includes("*");
+    if (!wildcard) {
+      const groupPagePerms = (item.children || []).map((candidate: any) => candidate.pagePerm).filter(Boolean) as string[];
+      const userHasSomePagePerm = groupPagePerms.some(permission => granted.includes(permission));
+      if (userHasSomePagePerm && child.pagePerm && !granted.includes(child.pagePerm)) return false;
+    }
+    if (!(child.create || CREATE_PATHS.has(child.path))) return true;
+    if (!item.moduleKey) return true;
+    return ((perms.crud && perms.crud[item.moduleKey]) || []).includes("create");
+  };
+
   const { data: theme } = useQuery({
       queryKey: ["theme_settings"],
       queryFn: async () => {
@@ -102,6 +117,10 @@ export default function AppSidebar() {
       : path === "/requests/inbox" ? (reqCount?.inbox || 0)
       : path === "/students/admissions" ? newAdmissions
       : 0;
+  const groupBadgeFor = (item: any): number => item.locked ? 0 :
+      (item.children || []).filter((child: any) => canSeeChild(item, child)).reduce((total: number, child: any) => total + badgeFor(child.path), 0);
+  const sectionBadgeFor = (section: string): number =>
+      visibleNavItems.filter(item => item.parentSection === section).reduce((total, item) => total + groupBadgeFor(item), 0);
 
   const isDark = theme?.sidebarBackground === "dark";
   const activeBg = theme?.activeItemBackground || "bg-[#5C67F2]";
@@ -148,6 +167,8 @@ export default function AppSidebar() {
                 : section === "Campus Services" ? Utensils
                 : section === "Student Activities" ? Trophy
                 : UserCheck;
+              const sectionBadgeCount = section ? sectionBadgeFor(section) : 0;
+              const groupBadgeCount = groupBadgeFor(item);
               const sectionExpanded = section ? expandedSections.includes(section) : true;
               const showSectionHeader = Boolean(section && visibleNavItems.findIndex(navItem => navItem.parentSection === section) === index);
               const sectionActive = section ? visibleNavItems.some(navItem => navItem.parentSection === section && (navItem.children?.some(child => location.pathname === child.path || location.pathname.startsWith(child.path || "")) || location.pathname === groupOverviewPath(navItem.label))) : false;
@@ -164,7 +185,7 @@ export default function AppSidebar() {
                   {showSectionHeader && <li className="relative">
                     <button type="button" onClick={() => toggleSection(section!)} aria-expanded={sectionExpanded} className={`w-full flex items-center justify-between px-3 py-3 rounded-lg transition-colors ${sectionActive ? "bg-gray-100 text-gray-800" : isDark ? "hover:bg-gray-800 text-gray-400" : "hover:bg-gray-50 text-gray-600"}`}>
                     <span className="flex items-center gap-4 flex-1 text-left"><SectionIcon className="w-[18px] h-[18px] text-gray-500" strokeWidth={1.5} /><span className="text-[13px] font-semibold">{section}</span></span>
-                      <span className="px-2 -mr-1 text-lg font-light leading-none">{sectionExpanded ? "-" : "+"}</span>
+                      <span className="flex items-center gap-2"><CounterBadge count={sectionBadgeCount} label={`${section} notifications`} /><span className="px-2 -mr-1 text-lg font-light leading-none">{sectionExpanded ? "-" : "+"}</span></span>
                     </button>
                   </li>}
                   {sectionExpanded && <li className={`relative ${section ? "ml-4 border-l border-gray-200 pl-2" : ""}`}>
@@ -190,7 +211,7 @@ export default function AppSidebar() {
                 {showSectionHeader && <li className="relative">
                   <button type="button" onClick={() => toggleSection(section!)} aria-expanded={sectionExpanded} className={`w-full flex items-center justify-between px-3 py-3 rounded-lg transition-colors ${sectionActive ? `${activeBg} text-white shadow-sm` : isDark ? "hover:bg-gray-800 text-gray-400" : "hover:bg-gray-50 text-gray-600"}`}>
                     <span className="flex items-center gap-4 flex-1 text-left"><SectionIcon className={`w-[18px] h-[18px] ${sectionActive ? "text-white" : "text-gray-500"}`} strokeWidth={1.5} /><span className={`text-[13px] ${sectionActive ? "font-bold" : "font-semibold"}`}>{section}</span></span>
-                    <span className={`px-2 -mr-1 text-lg font-light leading-none ${sectionActive ? "text-white/80" : "text-gray-400"}`}>{sectionExpanded ? "-" : "+"}</span>
+                    <span className="flex items-center gap-2"><CounterBadge count={sectionBadgeCount} label={`${section} notifications`} /><span className={`px-2 -mr-1 text-lg font-light leading-none ${sectionActive ? "text-white/80" : "text-gray-400"}`}>{sectionExpanded ? "-" : "+"}</span></span>
                   </button>
                 </li>}
                 {sectionExpanded && <li className={`relative ${section ? "ml-4 border-l border-gray-200 pl-2" : ""}`}>
@@ -217,14 +238,17 @@ export default function AppSidebar() {
                     {item.locked ? (
                        <Lock className={`w-3 h-3 ${isParentActive ? 'text-white/70' : 'text-red-400'}`} />
                     ) : item.children ? (
-                       <button
-                         type="button"
-                         onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleGroup(item.label); }}
-                         className={`px-2 -mr-1 ${isParentActive ? 'text-white/80' : isDark ? 'text-gray-500' : 'text-gray-400'} text-lg font-light leading-none cursor-pointer`}
-                         aria-label={isExpanded ? "Collapse" : "Expand"}
-                       >
-                         {isExpanded ? "-" : "+"}
-                       </button>
+                       <div className="flex items-center gap-2">
+                         <CounterBadge count={groupBadgeCount} label={`${item.label} notifications`} />
+                         <button
+                           type="button"
+                           onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleGroup(item.label); }}
+                           className={`px-2 -mr-1 ${isParentActive ? 'text-white/80' : isDark ? 'text-gray-500' : 'text-gray-400'} text-lg font-light leading-none cursor-pointer`}
+                           aria-label={isExpanded ? "Collapse" : "Expand"}
+                         >
+                           {isExpanded ? "-" : "+"}
+                         </button>
+                       </div>
                     ) : null}
                   </div>
 
@@ -304,9 +328,7 @@ export default function AppSidebar() {
                                   {/* Bullet indicator */}
                                   <div className={`w-1.5 h-1.5 rounded-full ${isChildActive ? activeBg : "bg-transparent"}`}></div>
                                   {words.label(child.label)}
-                                  {badgeFor(child.path) > 0 && (
-                                    <span className="ml-auto text-[10px] font-black px-1.5 py-0.5 rounded-full bg-amber-500 text-white">{badgeFor(child.path)}</span>
-                                  )}
+                                  <CounterBadge count={badgeFor(child.path)} label={`${words.label(child.label)} notifications`} />
                                   {child.locked && <Lock className="w-3 h-3 text-red-300 ml-auto" />}
                                 </Link>
                               )}
@@ -324,5 +346,20 @@ export default function AppSidebar() {
         </nav>
       </aside>
     </div>
+  );
+}
+
+function CounterBadge({ count, label }: { count: number; label: string }) {
+  if (count <= 0) return null;
+  const text = count > 99 ? "99+" : String(count);
+  return (
+    <span
+      role="status"
+      aria-label={`${count} ${label}`}
+      title={`${count} ${label}`}
+      className="ml-auto inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full border-2 border-white bg-rose-600 px-1.5 text-[11px] font-extrabold leading-none text-white shadow-md ring-1 ring-rose-200"
+    >
+      {text}
+    </span>
   );
 }

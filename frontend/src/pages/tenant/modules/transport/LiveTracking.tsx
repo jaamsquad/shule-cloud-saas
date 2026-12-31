@@ -28,7 +28,7 @@ export default function LiveTracking() {
     const { data, isLoading, refetch, isFetching } = useQuery({
         queryKey: ["transport_live_buses"],
         queryFn: async () => (await api.get("/transport/live/buses")).data,
-        refetchInterval: 5_000,
+        refetchInterval: 2_000,
         refetchIntervalInBackground: true,
         refetchOnWindowFocus: true,
         staleTime: 1_500,
@@ -99,7 +99,7 @@ export default function LiveTracking() {
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
                                 <div>
                                     <h2 className="flex items-center gap-2 text-sm font-black text-slate-800"><MapPin className="h-4 w-4 text-[#5C67F2]" /> All bus locations</h2>
-                                    <p className="mt-0.5 text-[11px] text-slate-500">Live location snapshots refresh every 5 seconds. The map keeps your zoom while buses move.</p>
+                            <p className="mt-0.5 text-[11px] text-slate-500">Live location snapshots refresh every 2 seconds. The map keeps your zoom while buses move.</p>
                                 </div>
                                 <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">{locatedCount} located · {buses.length} total</span>
                             </div>
@@ -145,10 +145,11 @@ export default function LiveTracking() {
                                 </div>
                                 {hasLocation(active) && <a href={`https://www.google.com/maps?q=${active.lat},${active.lng}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs font-bold text-[#5C67F2]">Open in Maps <ExternalLink className="h-3 w-3" /></a>}
                             </div>
-                            <div className="grid grid-cols-2 divide-x divide-slate-100 border-b border-slate-100 text-center sm:grid-cols-4">
+                            <div className="grid grid-cols-2 divide-x divide-slate-100 border-b border-slate-100 text-center sm:grid-cols-5">
                                 <Stat label="Speed" value={kmh(active.speed)} icon={<Gauge className="h-3.5 w-3.5" />} />
                                 <Stat label="Battery" value={active.battery != null ? `${active.battery}%` : "—"} icon={<BatteryMedium className="h-3.5 w-3.5" />} />
                                 <Stat label="Last seen" value={ago(active.lastSeen)} icon={<Clock className="h-3.5 w-3.5" />} />
+                                <Stat label="GPS accuracy" value={active.accuracy != null ? `±${Math.round(active.accuracy)} m` : "—"} icon={<LocateFixed className="h-3.5 w-3.5" />} />
                                 <Stat label="Status" value={active.online ? "Online" : "Offline"} icon={<Circle className="h-3.5 w-3.5" />} />
                             </div>
                             <div className="grid gap-4 p-5 sm:grid-cols-2">

@@ -47,11 +47,11 @@ const mapSheetRow = (raw: any) => {
     const grade = pick("Class", "GRADE/FORM", "Grade", "Form", "studentClass");
     const stream = pick("STREAM", "Stream");
     const studentClass = grade && stream && !normTxt(grade).endsWith(normTxt(stream)) ? `${grade} ${stream}` : grade;
-    const reg = pick("Registration No", "ADMNO", "Adm No", "Admission Number", "registrationNo", "admNo");
+    const reg = pick("Admission / Registration No", "Admission / Registration Number", "Registration No", "Registration Number", "Admission No", "ADMNO", "Adm No", "Admission Number", "registrationNo", "admNo");
     return {
         studentName: pick("Student Name", "NAME", "Full Name", "studentName"),
         registrationNo: reg,
-        admNo: pick("Admission No", "ADMNO", "Adm No", "admNo"),
+        admNo: reg,
         studentClass,
         gender: toGender(pick("Gender", "Sex")),
         dob: toIsoDate(pickRaw("Date of Birth", "DATE_OF_BIRTH", "DOB", "dob")),
@@ -313,7 +313,7 @@ export default function AddStudent() {
                 if (taken.has(reg)) errors.push("Registration no. already exists");
                 else if (seen.has(reg)) errors.push("Repeated registration no. in this file");
                 seen.add(reg);
-            } else if (!autoReg) warnings.push("No registration no.");
+            }
             if (!String(r.studentClass).trim()) warnings.push("No class");
             else if (!resolveClass(r.studentClass)) warnings.push("Class not found");
             if (r.dob && !ISO_DATE.test(r.dob)) warnings.push("Date of birth should be YYYY-MM-DD");
@@ -329,7 +329,7 @@ export default function AddStudent() {
     const toStudent = (r: any) => {
         const reg = String(r.registrationNo || "").trim();
         const student: any = { ...r, registrationNo: reg, ...(resolveClass(r.studentClass) || {}) };
-        if (reg || !autoReg) {   // with automatic numbers the server makes the login once it has assigned the number
+        if (reg) {   // the server generates the number and login when this is blank
             student.portalUsername = reg || String(r.studentName).toLowerCase().replace(/\s+/g, ".").slice(0, 15);
             student.portalPassword = `shule@${reg.replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "student"}`;
             student.credentialsGenerated = true;
@@ -371,8 +371,7 @@ export default function AddStudent() {
                 fileName: "ShuleCloud_Student_Import_Template.xlsx", sheetName: "Students", title: "Student import — how to fill this sheet",
                 columns: [
                     { header: "Student Name", required: true, width: 26 },
-                    { header: "Registration No", text: true, hint: autoReg ? "Leave blank — numbers are generated automatically." : "Must be unique." },
-                    { header: "Admission No", text: true },
+                    { header: "Admission / Registration No", text: true, hint: "Enter one number, or leave blank to generate it automatically. This is used as both numbers." },
                     { header: "Class", required: true, options: classChoices, strict: false, width: 22, hint: "Use the school's class names (with the stream if it has one)." },
                     { header: "Gender", options: ["Male", "Female"] },
                     { header: "Date of Birth", text: true, hint: "YYYY-MM-DD" },
@@ -472,9 +471,7 @@ export default function AddStudent() {
                             </h3>
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                                 <InputField name="studentName" value={formData.studentName} onChange={handleChange} label="Student Name*" placeholder="Name of Student" required />
-                                {autoReg
-                                    ? <InputField name="registrationNo" value="" readOnly label="Registration No (automatic)" placeholder={`Assigned on save — next: ${numbering?.student.preview || ""}`} />
-                                    : <InputField name="registrationNo" value={formData.registrationNo} onChange={handleChange} label="Last Registration*" placeholder="Registration No" required />}
+                                <InputField name="registrationNo" value={formData.registrationNo} onChange={handleChange} label="Admission / Registration No" placeholder={autoReg ? `Leave blank to generate — next: ${numbering?.student.preview || ""}` : "Enter number or leave blank to generate"} />
                                 {/* Enrollment class (V2) */}
                                 <div className="relative">
                                     <div className="absolute -top-3 left-6 bg-indigo-500 text-white text-[10px] px-3 py-1 rounded-full font-black uppercase tracking-widest z-10 shadow-sm">Class *</div>
@@ -715,7 +712,7 @@ export default function AddStudent() {
                                 <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700">{okCount - warnCount} ready</span>
                                 {warnCount > 0 && <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700">{warnCount} with warnings</span>}
                                 {errorCount > 0 && <span className="px-3 py-1 rounded-full bg-red-50 text-red-600">{errorCount} with errors — will be skipped</span>}
-                                {autoReg && <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-600">Blank registration numbers are generated automatically</span>}
+                                <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-600">Blank admission / registration numbers are generated automatically</span>
                             </div>
 
                             {/* Assign a class to rows that have none */}
@@ -744,7 +741,7 @@ export default function AddStudent() {
                                 <table className="w-full text-xs border-separate border-spacing-0">
                                     <thead className="sticky top-0 bg-white z-10">
                                         <tr className="text-left text-[10px] font-black text-slate-500 uppercase tracking-wider">
-                                            {["#", "Student name", "Reg no.", "Class", "Gender", "Date of birth", "Phone", "Guardian", "Guardian phone", "Issues", ""].map(h => <th key={h} className="py-2 pr-3 border-b border-slate-100 whitespace-nowrap">{h}</th>)}
+                                            {["#", "Student name", "Admission / registration no.", "Class", "Gender", "Date of birth", "Phone", "Guardian", "Guardian phone", "Issues", ""].map(h => <th key={h} className="py-2 pr-3 border-b border-slate-100 whitespace-nowrap">{h}</th>)}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -857,7 +854,7 @@ export default function AddStudent() {
                                 <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Import Guidelines</h4>
                                 <ul className="text-[11px] text-gray-500 space-y-2 list-disc list-inside">
                                     <li>Column headers must match the template exactly.</li>
-                                    <li>Registration No must be unique.</li>
+                                    <li>Admission / registration number must be unique. Leave it blank to generate one.</li>
                                     <li>Class names must match existing class levels.</li>
                                     <li>Date fields must follow YYYY-MM-DD.</li>
                                     <li>You can review every row before anything is saved.</li>
@@ -893,7 +890,7 @@ function QuickAddStudents({ open, onOpenChange, classes, allStreams, activeYear,
     activeYear: any;
     onDone: () => void;
 }) {
-    const { data: numbering } = useNumbering();   // blank reg numbers are generated when automatic numbering is on
+    const { data: numbering } = useNumbering();
     type Row = { name: string; classId: string; streamId: string; reg: string; gender: string };
     const blank = (): Row => ({ name: "", classId: "", streamId: "", reg: "", gender: "Male" });
     const [rows, setRows] = useState<Row[]>([blank(), blank(), blank()]);
@@ -949,7 +946,7 @@ function QuickAddStudents({ open, onOpenChange, classes, allStreams, activeYear,
                 <DialogHeader className="bg-gradient-to-r from-[#5C67F2] to-[#7A85F7] p-6 text-white flex flex-row items-center justify-between space-y-0">
                     <div className="flex flex-col">
                         <DialogTitle className="text-xl font-bold tracking-tight">Quick Add Students</DialogTitle>
-                        <DialogDescription className="text-indigo-100 text-xs mt-1">Record basic info — name, class, stream, reg/adm no, gender — and admit them all at once.</DialogDescription>
+                        <DialogDescription className="text-indigo-100 text-xs mt-1">Record basic info — name, class, stream, one admission / registration number and gender — and admit them all at once.</DialogDescription>
                     </div>
                     <button onClick={() => onOpenChange(false)} className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"><X className="w-4 h-4" /></button>
                 </DialogHeader>
@@ -960,7 +957,7 @@ function QuickAddStudents({ open, onOpenChange, classes, allStreams, activeYear,
                             <tr className="text-left text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-slate-100">
                                 <th className="py-2 pr-2 w-8">#</th>
                                 <th className="py-2 pr-2">Name *</th>
-                                <th className="py-2 pr-2">Reg / Adm No</th>
+                                <th className="py-2 pr-2">Admission / registration no.</th>
                                 <th className="py-2 pr-2">Class *</th>
                                 <th className="py-2 pr-2">Stream</th>
                                 <th className="py-2 pr-2">Gender</th>
@@ -972,7 +969,7 @@ function QuickAddStudents({ open, onOpenChange, classes, allStreams, activeYear,
                                 <tr key={i} className="border-b border-slate-50">
                                     <td className="py-1.5 pr-2 text-slate-400 font-bold">{i + 1}</td>
                                     <td className="py-1.5 pr-2"><input value={r.name} onChange={e => setRow(i, { name: e.target.value })} placeholder="Student name" className="w-full h-9 px-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /></td>
-                                    <td className="py-1.5 pr-2"><input value={r.reg} onChange={e => setRow(i, { reg: e.target.value })} placeholder={numbering?.student.enabled ? "Auto" : "e.g. BS120"} className="w-28 h-9 px-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /></td>
+                                    <td className="py-1.5 pr-2"><input value={r.reg} onChange={e => setRow(i, { reg: e.target.value })} placeholder={numbering?.student.preview || "Auto if blank"} className="w-36 h-9 px-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-[#5C67F2]" /></td>
                                     <td className="py-1.5 pr-2">
                                         <select value={r.classId} onChange={e => setRow(i, { classId: e.target.value, streamId: "" })} className="w-32 h-9 px-2 rounded-lg border border-slate-200 text-sm bg-white">
                                             <option value="">— Class —</option>

@@ -15,6 +15,7 @@ type Bus = {
     lng?: number | null;
     speed?: number | null;
     heading?: number | null;
+    accuracy?: number | null;
 };
 
 const validCoordinate = (value: unknown, min: number, max: number): value is number =>
@@ -93,6 +94,7 @@ export default function LiveBusMap({
                                 <b className="block text-slate-900">{bus.routeName || "School bus"}</b>
                                 {bus.busPlate && <span className="block text-slate-600">{bus.busPlate}</span>}
                                 {bus.driverName && <span className="block text-slate-600">Driver: {bus.driverName}</span>}
+                                {bus.accuracy != null && <span className="block text-slate-600">GPS accuracy: ±{Math.round(bus.accuracy)} m</span>}
                                 <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${bus.online ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                                     {bus.online ? "Online" : "Last known location"}
                                 </span>
