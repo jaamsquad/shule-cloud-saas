@@ -43,18 +43,22 @@ router.use(async (req, res, next) => {
         const db = getInstDb(req);
         const oid = (value: any) => { try { return new ObjectId(String(value)); } catch { return null; } };
         if (claims.role === 'student' && claims.studentId) {
-            const student = await db.collection('students').findOne({ _id: oid(claims.studentId) });
+            const studentId = oid(claims.studentId);
+            const student = studentId ? await db.collection('students').findOne({ _id: studentId }) : null;
             if (student?.portalLoginEnabled === false) return res.status(403).json({ message: 'Student portal access is currently restricted by the school.' });
         } else if (claims.role === 'parent') {
             if (claims.parentId) {
-                const parent = await db.collection('parents').findOne({ _id: oid(claims.parentId) });
+                const parentId = oid(claims.parentId);
+                const parent = parentId ? await db.collection('parents').findOne({ _id: parentId }) : null;
                 if (parent?.portalLoginEnabled === false || parent?.loginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
             } else if (claims.studentId) {
-                const student = await db.collection('students').findOne({ _id: oid(claims.studentId) });
+                const studentId = oid(claims.studentId);
+                const student = studentId ? await db.collection('students').findOne({ _id: studentId }) : null;
                 if (student?.parentPortalLoginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
             }
         } else if (claims.staffId) {
-            const staff = await db.collection('staff').findOne({ _id: oid(claims.staffId) });
+            const staffId = oid(claims.staffId);
+            const staff = staffId ? await db.collection('staff').findOne({ _id: staffId }) : null;
             if (staff?.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
         } else if (claims.email) {
             const staff = await db.collection('staff').findOne({ email: claims.email });
