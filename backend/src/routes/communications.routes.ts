@@ -108,17 +108,19 @@ router.get(['/communications/contacts', '/secretary/communications/contacts'], a
         const db = dbFromReq(req);
         const q = String((req.query as any).q || '').trim().toLowerCase();
         const type = String((req.query as any).type || 'all');
-        const match = (name: string) => !q || name.toLowerCase().includes(q);
+        const match = (value: string) => !q || value.toLowerCase().includes(q);
         const out: { id: string; name: string; role: string; phone?: string; email?: string; meta?: string }[] = [];
 
         if (type === 'all' || type === 'students') {
             const students = await db.collection('students').find({}).limit(2000).toArray().catch(() => []);
             students.forEach((s: any) => {
                 const name = s.studentName || s.name || `${s.firstName || ''} ${s.lastName || ''}`.trim();
-                if (name && match(name)) out.push({
+                const registrationValues = [s.registrationNo, s.regNo, s.admNo, s.admissionNo].filter(Boolean).map(String);
+                const registration = registrationValues.join(' ');
+                if (name && match(`${name} ${registration} ${s.studentClass || s.currentClass || ''}`)) out.push({
                     id: String(s._id), name, role: 'Student',
                     phone: s.phone, email: s.studentEmail || s.email,
-                    meta: s.currentClass || s.studentClass || s.admNo || '',
+                    meta: [s.currentClass || s.studentClass, registration].filter(Boolean).join(' · '),
                 });
             });
         }

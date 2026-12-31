@@ -57,9 +57,28 @@ export async function resultSnapshot(db: Db, examId: string, studentId: string) 
         const view = await publishedView(db);
         if (view.statusOf(examId, undefined, exam?.classLevel) !== 'Published') return null;
     }
+    const examIds = sourceExamIds.length ? sourceExamIds : [examId];
+    const examIdValues: any[] = examIds.flatMap(id => {
+        try { return [String(id), new ObjectId(String(id))]; } catch { return [String(id)]; }
+    });
+    const studentIdValues: any[] = [String(studentId), sOid];
+    const marksQuery = {
+        $or: [
+            { examId: { $in: examIdValues }, studentId: { $in: studentIdValues } },
+            { examId: { $in: examIdValues }, student_id: { $in: studentIdValues } },
+            { exam_id: { $in: examIdValues }, studentId: { $in: studentIdValues } },
+            { exam_id: { $in: examIdValues }, student_id: { $in: studentIdValues } },
+        ],
+    };
+    const sourceMarks = await db.collection('exam_marks').find(marksQuery).toArray().catch(() => []);
+    const publishedMarks = (await onlyPublished(db, sourceMarks)).map((m: any) => ({
+        ...m,
+        examId: String(m.examId ?? m.exam_id ?? ''),
+        studentId: String(m.studentId ?? m.student_id ?? studentId),
+    }));
     const marks: any[] = sourceExamIds.length
-        ? averageAcrossSourceExams(await onlyPublished(db, await db.collection('exam_marks').find({ examId: { $in: sourceExamIds }, studentId }).toArray().catch(() => []))).map((m: any) => ({ ...m, examId }))
-        : await db.collection('exam_marks').find({ examId, studentId }).toArray().catch(() => []).then(m => onlyPublished(db, m));
+        ? averageAcrossSourceExams(publishedMarks).map((m: any) => ({ ...m, examId }))
+        : publishedMarks;
     if (!student || !exam || !marks.length) return null;
     // Grades follow the student's CLASS grading (template → class → global → curriculum → default).
     const grading = await resolveGrading(db, student.classId ? String(student.classId) : undefined, String(student.studentClass || student.currentClass || '') || undefined);
@@ -70,7 +89,9 @@ export async function resultSnapshot(db: Db, examId: string, studentId: string) 
     });
     const total = subjects.reduce((a, s) => a + s.marks, 0), totalMax = subjects.reduce((a, s) => a + s.outOf, 0);
     const meanPct = totalMax ? Math.round((total / totalMax) * 100) : 0;
-    const className = String(student.studentClass || student.currentClass || '');
+    const markClass = marks.find((m: any) => m.classAtTime || m.className)?.classAtTime
+        || marks.find((m: any) => m.classAtTime || m.className)?.className;
+    const className = String(markClass || student.studentClass || student.currentClass || '');
     return {
         studentName: String(student.studentName || student.name || ''), registrationNo: String(student.registrationNo || student.admNo || ''), className,
         examTitle: formatExamName(exam, `${className} ${student.stream || ''}`.trim()), term: String(exam.term || ''), year: String(exam.academicYear || exam.year || ''),

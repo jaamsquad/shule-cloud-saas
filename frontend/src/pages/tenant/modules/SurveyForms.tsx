@@ -280,13 +280,14 @@ export default function SurveyForms() {
       <style>{`@page{size:A4;margin:0}@media print{body *{visibility:hidden!important}#survey-a4-poster,#survey-a4-poster *{visibility:visible!important}#survey-a4-poster{position:fixed!important;inset:0!important;width:210mm!important;height:297mm!important;max-width:none!important;margin:0!important;padding:18mm!important;border:0!important;box-shadow:none!important}.survey-print-controls{display:none!important}}`}</style>
       <div className="survey-print-controls mx-auto mb-4 flex max-w-[680px] items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 shadow-sm"><span className="text-sm font-semibold text-slate-700">A4 print preview</span><div className="flex gap-2"><button type="button" onClick={() => window.print()} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Print poster</button><button type="button" onClick={() => setPrintPosterOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Close</button></div></div>
       <article id="survey-a4-poster" className="mx-auto flex min-h-[297mm] w-full max-w-[210mm] flex-col items-center justify-center border border-slate-200 bg-white px-8 py-12 text-center shadow-lg sm:px-14">
-        {brand.logo && <img src={surveyLogoUrl(brand.logo) || undefined} alt="" className="mb-5 h-20 w-20 object-contain" />}
-        <div className="text-sm font-semibold uppercase tracking-[.18em] text-slate-500">{shareSurvey.kind === "feedback" ? "School feedback" : "School survey"}</div>
-        <div className="mt-6 text-xs font-semibold uppercase tracking-[.16em] text-slate-500">School details</div>
-        <h1 className="mt-4 max-w-full break-words text-4xl font-bold text-slate-900">{brand.name}</h1>
+        <header className="flex w-full max-w-full items-center justify-center gap-6 text-left">
+          {brand.logo && <img src={surveyLogoUrl(brand.logo) || undefined} alt={`${brand.name} logo`} className="h-24 w-24 shrink-0 object-contain" />}
+          <div className="min-w-0 max-w-full">
+            <h1 className="max-w-full break-words text-4xl font-bold text-slate-900">{brand.name}</h1>
+            {(brand.address || brand.phone || brand.email) && <p className="mt-2 max-w-full break-words text-sm leading-6 text-slate-600">{[brand.address, brand.phone, brand.email].filter(Boolean).join(" | ")}</p>}
+          </div>
+        </header>
         <h2 className="mt-3 max-w-full break-words text-2xl font-medium text-slate-700">{shareSurvey.title}</h2>
-        {(brand.address || brand.phone || brand.email) && <div className="mt-4 space-y-1 text-sm text-slate-600">{brand.address && <p>{brand.address}</p>}{brand.phone && <p>{brand.phone}</p>}{brand.email && <p>{brand.email}</p>}</div>}
-        {shareSurvey.description && <p className="mt-5 max-w-xl whitespace-pre-line text-base leading-7 text-slate-600">{shareSurvey.description}</p>}
         <img src={qr} alt={`QR code for ${shareSurvey.title}`} className="my-8 aspect-square w-[115mm] max-w-[72vw] object-contain" />
         <p className="max-w-xl text-2xl font-semibold leading-relaxed text-slate-900">{shareSurvey.kind === "feedback" ? "Scan to give us your feedback for our services" : "Scan the QR code to take the survey"}</p>
         <p className="mt-5 break-all text-sm text-slate-500">{surveyLink}</p>

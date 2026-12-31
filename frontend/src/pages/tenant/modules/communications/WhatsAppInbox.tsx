@@ -54,7 +54,7 @@ export default function WhatsAppInbox() {
     const [selectedStudent, setSelectedStudent] = useState<any>(null);
     const [resultYear, setResultYear] = useState("");
     const [resultTerm, setResultTerm] = useState("");
-    const [resultExamId, setResultExamId] = useState("");
+    const [selectedResultIds, setSelectedResultIds] = useState<string[]>([]);
     const endRef = useRef<HTMLDivElement>(null);
 
     const { data: conversations = [], isLoading, isError: conversationsError } = useQuery<Conversation[]>({
@@ -93,11 +93,11 @@ export default function WhatsAppInbox() {
         enabled: (resultsOpen || feeBalanceOpen) && studentSearch.trim().length >= 2,
         staleTime: 15_000,
     });
-    const { data: resultExamData } = useQuery<any>({
-        queryKey: ["whatsapp_result_exam_options"],
-        queryFn: async () => (await api.get("/messaging/exams", { params: { term: "all" } })).data || {},
-        enabled: resultsOpen,
-        staleTime: 30_000,
+    const { data: studentResultData, isLoading: studentResultsLoading, isError: studentResultsError } = useQuery<any>({
+        queryKey: ["whatsapp_student_results", selectedPhone, selectedStudent?.id],
+        queryFn: async () => (await api.get(`/whatsapp/inbox/${encodeURIComponent(selectedPhone)}/results`, { params: { studentId: selectedStudent.id } })).data,
+        enabled: resultsOpen && !!selectedStudent?.id,
+        staleTime: 15_000,
     });
     const { data: feeBalanceSummary, isLoading: feeBalanceLoading, isError: feeBalanceError } = useQuery<any>({
         queryKey: ["whatsapp_fee_balance", selectedPhone, selectedStudent?.id],
@@ -106,17 +106,27 @@ export default function WhatsAppInbox() {
         staleTime: 5_000,
     });
     const resultExams = useMemo(() => {
-        const rows = Array.isArray(resultExamData?.exams) ? resultExamData.exams : [];
+        const rows = Array.isArray(studentResultData?.exams) ? studentResultData.exams : [];
         return rows.filter((exam: any) => {
-            const year = String(exam.academicYear || exam.year || "");
-            const term = String(exam.term || exam.termName || "");
+            const year = String(exam.year || "");
+            const term = String(exam.term || "");
             return (!resultYear || year === resultYear) && (!resultTerm || term.toLowerCase() === resultTerm.toLowerCase());
         });
-    }, [resultExamData, resultYear, resultTerm]);
-    const resultYears = useMemo(() => [...new Set((resultExamData?.exams || []).map((exam: any) => String(exam.academicYear || exam.year || "")).filter(Boolean))].sort().reverse(), [resultExamData]);
-    const resultTerms = useMemo(() => [...new Set((resultExamData?.exams || [])
-        .filter((exam: any) => !resultYear || String(exam.academicYear || exam.year || "") === resultYear)
-        .map((exam: any) => String(exam.term || exam.termName || "")).filter(Boolean))].sort(), [resultExamData, resultYear]);
+    }, [studentResultData, resultYear, resultTerm]);
+    const resultYears = useMemo(() => [...new Set((studentResultData?.exams || []).map((exam: any) => String(exam.year || "")).filter(Boolean))].sort().reverse(), [studentResultData]);
+    const resultTerms = useMemo(() => [...new Set((studentResultData?.exams || [])
+        .filter((exam: any) => !resultYear || String(exam.year || "") === resultYear)
+        .map((exam: any) => String(exam.term || "")).filter(Boolean))].sort(), [studentResultData, resultYear]);
+    const resultGroups = useMemo(() => {
+        const groups = new Map<string, any[]>();
+        for (const exam of resultExams) {
+            const className = String(exam.className || "Class not recorded");
+            groups.set(className, [...(groups.get(className) || []), exam]);
+        }
+        return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
+    }, [resultExams]);
+    const visibleResultIds = resultExams.map((exam: any) => String(exam.examId));
+    const allVisibleResultsSelected = visibleResultIds.length > 0 && visibleResultIds.every(id => selectedResultIds.includes(id));
 
     useEffect(() => {
         if (selectedPhone && !groupsLoading && conversations.length && !conversations.some(c => c.phone === selectedPhone) && !groups.some(c => c.phone === selectedPhone)) {
@@ -174,14 +184,15 @@ export default function WhatsAppInbox() {
 
     const sendResult = useMutation({
         mutationFn: async () => {
-            if (!current || !selectedStudent || !resultExamId) throw new Error("Choose a student and exam first.");
-            return (await api.post(`/whatsapp/inbox/${encodeURIComponent(current.phone)}/result`, {
-                studentId: selectedStudent.id, examId: resultExamId, year: resultYear, term: resultTerm,
+            if (!current || !selectedStudent || !selectedResultIds.length) throw new Error("Choose at least one exam record first.");
+            return (await api.post(`/whatsapp/inbox/${encodeURIComponent(current.phone)}/results`, {
+                studentId: selectedStudent.id, examIds: selectedResultIds,
             })).data;
         },
         onSuccess: async (result: any) => {
-            toast.success(`${result.studentName}'s ${result.examTitle} result was sent.`);
-            setResultsOpen(false); setSelectedStudent(null); setStudentSearch(""); setResultExamId("");
+            if (result.failed) toast.warning(`Sent ${result.sent} of ${result.total} result messages. ${result.failed} failed.`);
+            else toast.success(`${result.records} exam result record(s) sent for ${result.studentName}.`);
+            setResultsOpen(false); setSelectedStudent(null); setStudentSearch(""); setSelectedResultIds([]);
             await Promise.all([qc.invalidateQueries({ queryKey: ["whatsapp_messages", selectedPhone] }), qc.invalidateQueries({ queryKey: ["whatsapp_inbox"] })]);
         },
         onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send the selected result"),
@@ -262,7 +273,7 @@ export default function WhatsAppInbox() {
                             <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black shrink-0">{current.isGroup ? <UsersRound className="w-5 h-5" /> : avatarText(current.contactName, current.phone)}</div>
                             <div className="min-w-0"><p className="text-sm font-black text-slate-800 truncate">{current.groupName || current.contactName || `+${current.phone}`}</p><p className="text-[11px] text-slate-500">{current.isGroup ? `${current.participants || "Group"} participants` : `+${current.phone}`}</p></div>
                             {!current.isGroup && !current.contactName && <button onClick={() => { setContactNameDraft(""); setSaveContactOpen(true); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><UserRoundPlus className="w-3.5 h-3.5" /><span className="hidden sm:inline">Save contact</span></button>}
-                            {!current.isGroup && <button onClick={() => { setResultsOpen(true); setFeeBalanceOpen(false); setSelectedStudent(null); setStudentSearch(""); setResultYear(""); setResultTerm(""); setResultExamId(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><GraduationCap className="w-3.5 h-3.5" /><span className="hidden sm:inline">Send result</span></button>}
+                            {!current.isGroup && <button onClick={() => { setResultsOpen(true); setFeeBalanceOpen(false); setSelectedStudent(null); setStudentSearch(""); setResultYear(""); setResultTerm(""); setSelectedResultIds([]); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><GraduationCap className="w-3.5 h-3.5" /><span className="hidden sm:inline">Send result</span></button>}
                             {!current.isGroup && <button onClick={() => { setFeeBalanceOpen(true); setResultsOpen(false); setSelectedStudent(null); setStudentSearch(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1" title="Send fee balance"><Wallet className="w-3.5 h-3.5" /><span className="hidden sm:inline">Fee balance</span></button>}
                             <div className="ml-auto hidden md:flex items-center gap-1.5 text-[10px] font-bold text-slate-500"><ShieldCheck className="w-4 h-4 text-emerald-600" /><span>{current.accountProvider === "platform_api" || current.accountProvider === "platform_qr" ? "Shared admin sender" : "School WhatsApp"}</span></div>
                         </header>
@@ -315,7 +326,7 @@ export default function WhatsAppInbox() {
                 <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl p-5 sm:p-6 space-y-4">
                     <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-black text-slate-900">Send fee balance</h2><p className="text-xs text-slate-500 mt-1">To {current.contactName || `+${current.phone}`}</p></div><button onClick={() => setFeeBalanceOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
                     <label className="block text-xs font-bold text-slate-600">Search student<input value={studentSearch} onChange={e => { setStudentSearch(e.target.value); setSelectedStudent(null); }} placeholder="Type a student name" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
-                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches.</p>}</div>}
+                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); setSelectedResultIds([]); setResultYear(""); setResultTerm(""); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches by name, admission number or registration number.</p>}</div>}
                     {!selectedStudent && <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Choose the student whose current outstanding balance you want to send.</p>}
                     {selectedStudent && feeBalanceLoading && <div className="rounded-xl border border-slate-200 p-4 text-sm text-slate-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-emerald-600" />Loading current fee balance…</div>}
                     {selectedStudent && feeBalanceError && <p className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700">Could not load this balance. Confirm you have finance permission and this chat matches a saved parent or student phone.</p>}
@@ -331,16 +342,22 @@ export default function WhatsAppInbox() {
 
             {resultsOpen && current && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setResultsOpen(false); }}>
                 <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl p-5 sm:p-6 space-y-4">
-                    <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-black text-slate-900">Send student result</h2><p className="text-xs text-slate-500 mt-1">To {current.contactName || `+${current.phone}`}</p></div><button onClick={() => setResultsOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
-                    <label className="block text-xs font-bold text-slate-600">Search student<input value={studentSearch} onChange={e => { setStudentSearch(e.target.value); setSelectedStudent(null); }} placeholder="Type a student name" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
-                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches.</p>}</div>}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <label className="block text-xs font-bold text-slate-600">Academic year<select value={resultYear} onChange={e => { setResultYear(e.target.value); setResultTerm(""); setResultExamId(""); }} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">All years</option>{resultYears.map((year: any) => <option key={year} value={year}>{year}</option>)}</select></label>
-                        <label className="block text-xs font-bold text-slate-600">Term<select value={resultTerm} onChange={e => { setResultTerm(e.target.value); setResultExamId(""); }} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">All terms</option>{resultTerms.map((term: any) => <option key={term} value={term}>{term}</option>)}</select></label>
+                    <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-black text-slate-900">Send student results</h2><p className="text-xs text-slate-500 mt-1">To {current.contactName || `+${current.phone}`}</p></div><button onClick={() => setResultsOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
+                    <label className="block text-xs font-bold text-slate-600">Search student<input value={studentSearch} onChange={e => { setStudentSearch(e.target.value); setSelectedStudent(null); setSelectedResultIds([]); }} placeholder="Name, admission no. or reg no." className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
+                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); setSelectedResultIds([]); setResultYear(""); setResultTerm(""); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches by name, admission number or registration number.</p>}</div>}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="block text-xs font-bold text-slate-600">Academic year<select value={resultYear} onChange={e => { setResultYear(e.target.value); setResultTerm(""); setSelectedResultIds([]); }} disabled={!selectedStudent} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal disabled:bg-slate-50"><option value="">All years</option>{resultYears.map((year: any) => <option key={year} value={year}>{year}</option>)}</select></label>
+                        <label className="block text-xs font-bold text-slate-600">Term<select value={resultTerm} onChange={e => { setResultTerm(e.target.value); setSelectedResultIds([]); }} disabled={!selectedStudent} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal disabled:bg-slate-50"><option value="">All terms</option>{resultTerms.map((term: any) => <option key={term} value={term}>{term}</option>)}</select></label>
                     </div>
-                    <label className="block text-xs font-bold text-slate-600">Exam<select value={resultExamId} onChange={e => setResultExamId(e.target.value)} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">Select an exam</option>{resultExams.map((exam: any) => <option key={String(exam._id)} value={String(exam._id)}>{exam.title || exam.name || "Exam"} · {exam.term || exam.termName || "Term"} {exam.academicYear || exam.year || ""}</option>)}</select></label>
-                    <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Only published results can be sent. Student results are sent in one-to-one chats.</p>
-                    <button onClick={() => sendResult.mutate()} disabled={!selectedStudent || !resultExamId || sendResult.isPending} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50">{sendResult.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}Send result in this chat</button>
+                    {selectedStudent && <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <div><p className="text-xs font-bold text-slate-700">Published exam records</p><p className="mt-0.5 text-[11px] text-slate-500">{resultExams.length} record(s) shown across {resultGroups.length} class(es)</p></div>
+                            {visibleResultIds.length > 0 && <button type="button" onClick={() => setSelectedResultIds(allVisibleResultsSelected ? selectedResultIds.filter(id => !visibleResultIds.includes(id)) : [...new Set([...selectedResultIds, ...visibleResultIds])])} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:border-emerald-300">{allVisibleResultsSelected ? "Clear shown" : "Select all shown"}</button>}
+                        </div>
+                        {studentResultsLoading ? <div className="flex items-center gap-2 py-6 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading exam records…</div> : studentResultsError ? <p className="rounded-lg bg-red-50 p-3 text-xs text-red-700">Exam records could not be loaded. Try again.</p> : resultGroups.length === 0 ? <p className="rounded-lg bg-white p-4 text-center text-sm text-slate-500">No published exam records match these filters.</p> : <div className="max-h-64 space-y-3 overflow-y-auto pr-1">{resultGroups.map(([className, exams]) => <div key={className} className="overflow-hidden rounded-xl border border-slate-200 bg-white"><h3 className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-600">{className}</h3><div className="divide-y divide-slate-100">{exams.map((exam: any) => { const id = String(exam.examId); const checked = selectedResultIds.includes(id); return <label key={id} className="flex cursor-pointer items-start gap-3 p-3 hover:bg-emerald-50/50"><input type="checkbox" checked={checked} onChange={() => setSelectedResultIds(checked ? selectedResultIds.filter(value => value !== id) : [...selectedResultIds, id])} className="mt-0.5 h-4 w-4 rounded accent-emerald-700" /><span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">{exam.examTitle || "Exam"}</span><span className="mt-1 block text-[11px] text-slate-500">{[exam.year, exam.term].filter(Boolean).join(" · ") || "Year or term not recorded"} · {exam.subjectCount || 0} subjects{exam.meanPercent != null ? ` · ${Number(exam.meanPercent).toFixed(1)}%` : ""}{exam.meanGrade ? ` · ${exam.meanGrade}` : ""}</span></span></label>; })}</div></div>)}</div>}
+                    </section>}
+                    <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Only published results can be sent. Choose one or more records; the selected results will be sent to this one-to-one chat.</p>
+                    <button onClick={() => sendResult.mutate()} disabled={!selectedStudent || !selectedResultIds.length || studentResultsLoading || studentResultsError || sendResult.isPending} className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 text-sm font-black text-white disabled:opacity-50">{sendResult.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Send {selectedResultIds.length || "selected"} result record{selectedResultIds.length === 1 ? "" : "s"} in this chat</button>
                 </div>
             </div>}
         </div>

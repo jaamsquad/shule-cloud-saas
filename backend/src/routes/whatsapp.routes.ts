@@ -610,6 +610,120 @@ router.post('/whatsapp/inbox/:phone/contact', rateLimit(30, 60_000), async (req,
     } catch (e: any) { res.status(500).json({ message: e?.message || 'Could not save contact' }); }
 });
 
+router.get('/whatsapp/inbox/:phone/results', async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        const studentId = String(req.query.studentId || '');
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Student results can only be sent to a one-to-one WhatsApp chat.' });
+        const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
+        if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
+        if (conversation.isGroup || String(conversation.chatJid || '').endsWith('@g.us')) return res.status(400).json({ message: 'Student results can only be sent in a one-to-one chat.' });
+        if (!ObjectId.isValid(studentId)) return res.status(400).json({ message: 'Choose a student first.' });
+        const student = await db.collection<any>('students').findOne({ _id: { $in: [studentId, new ObjectId(studentId)] } });
+        if (!student) return res.status(404).json({ message: 'The selected student was not found in this school.' });
+        const studentIds: any[] = [String(student._id), student._id];
+        const markRows = await db.collection('exam_marks').find({
+            $or: [{ studentId: { $in: studentIds } }, { student_id: { $in: studentIds } }],
+        }).toArray();
+        const { onlyPublished } = await import('../lib/examPublish');
+        const published = await onlyPublished(db, markRows);
+        const examIds = [...new Set(published.map((mark: any) => String(mark.examId ?? mark.exam_id ?? '')).filter(Boolean))];
+        if (!examIds.length) return res.json({ studentName: student.studentName || student.name || '', registrationNo: student.registrationNo || student.regNo || student.admNo || student.admissionNo || '', exams: [] });
+        const examIdValues: any[] = examIds.flatMap(id => ObjectId.isValid(id) ? [id, new ObjectId(id)] : [id]);
+        const examDocs = await db.collection('exams').find({ _id: { $in: examIdValues } }).toArray();
+        const examById = new Map(examDocs.map((exam: any) => [String(exam._id), exam]));
+        const { resultSnapshot } = await import('../lib/resultLink');
+        const exams: any[] = [];
+        for (const examId of examIds) {
+            if (!examById.has(examId)) continue;
+            const snapshot = await resultSnapshot(db, examId, String(student._id));
+            if (!snapshot) continue;
+            const exam: any = examById.get(examId);
+            const examMarks = published.filter((mark: any) => String(mark.examId ?? mark.exam_id ?? '') === examId);
+            const historicalClass = examMarks.find((mark: any) => mark.classAtTime || mark.className || mark.currentClass);
+            exams.push({
+                examId,
+                examTitle: snapshot.examTitle || exam.examName || exam.name || 'Exam',
+                className: historicalClass?.classAtTime || historicalClass?.className || historicalClass?.currentClass || exam.className || exam.classLevel || snapshot.className || 'Class not recorded',
+                term: snapshot.term || exam.term || exam.termName || '',
+                year: snapshot.year || exam.academicYear || exam.year || '',
+                total: snapshot.total,
+                totalMax: snapshot.totalMax,
+                meanPercent: snapshot.meanPct,
+                meanGrade: snapshot.meanGrade,
+                subjectCount: snapshot.subjects.length,
+            });
+        }
+        exams.sort((a, b) => String(b.year).localeCompare(String(a.year)) || String(a.className).localeCompare(String(b.className)) || String(b.term).localeCompare(String(a.term)) || String(a.examTitle).localeCompare(String(b.examTitle)));
+        res.json({
+            studentName: student.studentName || student.name || `${student.firstName || ''} ${student.lastName || ''}`.trim(),
+            registrationNo: student.registrationNo || student.regNo || student.admNo || student.admissionNo || '',
+            exams,
+        });
+    } catch (e: any) { res.status(500).json({ message: e?.message || 'Could not load this student’s published exam records' }); }
+});
+
+router.post('/whatsapp/inbox/:phone/results', rateLimit(10, 60_000), async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Student results can only be sent to a one-to-one WhatsApp chat.' });
+        const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
+        if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
+        if (conversation.isGroup || String(conversation.chatJid || '').endsWith('@g.us')) return res.status(400).json({ message: 'Student results can only be sent in a one-to-one chat.' });
+        const studentId = String(req.body?.studentId || '');
+        const examIds: string[] = [...new Set<string>((Array.isArray(req.body?.examIds) ? req.body.examIds : []).map((id: unknown) => String(id)))].slice(0, 100);
+        if (!ObjectId.isValid(studentId) || !examIds.length || examIds.some(id => !ObjectId.isValid(id))) return res.status(400).json({ message: 'Choose at least one exam record to send.' });
+        const { resultSnapshot, resultText } = await import('../lib/resultLink');
+        const snapshots: any[] = [];
+        for (const examId of examIds) {
+            const snapshot = await resultSnapshot(db, examId, studentId);
+            if (!snapshot) return res.status(409).json({ message: 'One or more selected exam records are not published or do not belong to this student.' });
+            snapshots.push(snapshot);
+        }
+        const schoolName = String(req.tenantContext?.tenantSubdomain || 'School');
+        const header = `${schoolName} · Student exam records`;
+        const chunks: string[] = [];
+        let chunk = header;
+        for (const snapshot of snapshots) {
+            const block = resultText(snapshot);
+            if (header.length + block.length + 2 > 4096) return res.status(413).json({ message: `${snapshot.examTitle} is too long to send in one WhatsApp message.` });
+            if (chunk.length + block.length + 2 > 4096) {
+                chunks.push(chunk);
+                chunk = header;
+            }
+            chunk += `\n\n${block}`;
+        }
+        if (chunk.length > header.length) chunks.push(chunk);
+        const actor = req.tenantContext?.user;
+        const allResults: any[] = [];
+        for (const message of chunks) {
+            const delivery = await (await import('../services/communications.service')).sendWhatsApp(db, {
+                to: [phone], message, schoolId, createdBy: actor?.staffId || undefined, audience: 'whatsapp_inbox_results',
+                preferredProvider: conversation.accountProvider || undefined,
+                preferredAccountId: conversation.accountId || conversation.accountPhoneId || undefined,
+                preferredRecipientAddress: conversation.chatJid || undefined,
+                preferredRecipientFallbackAddress: conversation.chatJidAlt || undefined,
+            });
+            allResults.push(...delivery);
+        }
+        const sent = allResults.filter(result => result.status === 'sent').length;
+        const failed = allResults.length - sent;
+        if (!sent) {
+            const reason = allResults.find(result => result.error)?.error || 'WhatsApp could not send the selected exam records.';
+            return res.status(502).json({ message: reason, sent, failed, total: chunks.length, results: allResults });
+        }
+        res.json({ ok: true, studentName: snapshots[0].studentName, sent, failed, total: chunks.length, records: snapshots.length, results: allResults });
+    } catch (e: any) { res.status(400).json({ message: e?.message || 'Could not send the selected exam records' }); }
+});
+
 router.post('/whatsapp/inbox/:phone/result', rateLimit(15, 60_000), async (req, res) => {
     const schoolId = requireSchool(req, res); if (!schoolId) return;
     if (!(await requireWhatsAppInboxAccess(req, res))) return;
