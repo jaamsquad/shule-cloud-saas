@@ -7,6 +7,10 @@ export interface WhatsAppMessageInput {
     phone: string;
     /** Original WhatsApp JID. Keep @lid addresses intact so QR replies can target them. */
     chatJid?: string | null;
+    /** Phone-number alias for an LID, or the participant id for group messages. */
+    chatJidAlt?: string | null;
+    isGroup?: boolean;
+    groupName?: string | null;
     text: string;
     direction: WhatsAppDirection;
     status?: string;
@@ -58,17 +62,22 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
 
     const timestamp = asDate(input.timestamp);
     const messageId = String(input.messageId || new ObjectId().toHexString());
+    const savedContact = await db.collection<any>('whatsapp_contacts').findOne({ _id: phone }, { projection: { name: 1 } }).catch(() => null) as any;
+    const contactName = savedContact?.name || input.contactName || null;
     const message = {
         _id: messageId,
         messageId,
         conversationId: phone,
         phone,
         chatJid: input.chatJid || null,
+        chatJidAlt: input.chatJidAlt || null,
+        isGroup: input.isGroup === true,
+        groupName: input.groupName || null,
         text: String(input.text || ''),
         direction: input.direction,
         status: input.status || (input.direction === 'inbound' ? 'received' : 'sent'),
         messageType: input.messageType || 'text',
-        contactName: input.contactName || null,
+        contactName,
         accountPhoneId: input.accountPhoneId || null,
         accountProvider: input.accountProvider || null,
         accountId: input.accountId || null,
@@ -89,11 +98,14 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
         $set: {
             phone,
             ...(input.chatJid ? { chatJid: input.chatJid } : {}),
+            ...(input.chatJidAlt ? { chatJidAlt: input.chatJidAlt } : {}),
+            ...(input.isGroup ? { isGroup: true } : {}),
+            ...(input.groupName ? { groupName: input.groupName } : {}),
             lastMessage: message.text,
             lastMessageAt: timestamp,
             lastDirection: input.direction,
             updatedAt: new Date(),
-            ...(input.contactName ? { contactName: input.contactName } : {}),
+            ...(contactName ? { contactName } : {}),
             ...(input.accountPhoneId ? { accountPhoneId: input.accountPhoneId } : {}),
             ...(input.accountProvider ? { accountProvider: input.accountProvider } : {}),
             ...(input.accountId ? { accountId: input.accountId } : {}),
@@ -130,6 +142,11 @@ export async function findWhatsAppContactName(db: Db, rawPhone: string): Promise
     const variants = [phone];
     if (phone.startsWith('254')) variants.push(phone.slice(3), `0${phone.slice(3)}`);
     const phoneMatch = { $regex: variants.map(value => value.split('').join('\\D*')).join('|') };
+
+    const saved = await db.collection<any>('whatsapp_contacts').findOne({
+        $or: [{ _id: phone }, { phone: phoneMatch }],
+    }, { projection: { name: 1 } }).catch(() => null) as any;
+    if (saved?.name) return String(saved.name);
 
     const student = await db.collection('students').findOne({
         $or: [

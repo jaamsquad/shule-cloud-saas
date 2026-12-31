@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Express.js Backend for ShuleCloud",
   "main": "dist/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node dist/server.js",
     "dev": "nodemon src/server.ts",
@@ -11,7 +14,7 @@
   "dependencies": {
     "@hapi/boom": "^10.0.1",
     "@types/nodemailer": "^8.0.0",
-    "@whiskeysockets/baileys": "^6.7.23",
+    "@whiskeysockets/baileys": "^7.3.1",
     "bcrypt": "^5.1.1",
     "bullmq": "^5.7.8",
     "compromise": "^14.12.0",

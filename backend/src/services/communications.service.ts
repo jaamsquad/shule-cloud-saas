@@ -218,9 +218,9 @@ export const sendEmail = async (
 // platform admin's shared Meta/QR account. Automatic mode stays school-owned.
 export const sendWhatsApp = async (
     db: Db,
-    { to, message, schoolId, createdBy, audience, preferredProvider, preferredAccountId, preferredRecipientAddress }: {
+    { to, message, schoolId, createdBy, audience, preferredProvider, preferredAccountId, preferredRecipientAddress, preferredRecipientFallbackAddress }: {
         to: string[]; message: string; schoolId?: string; createdBy?: string; audience?: string;
-        preferredProvider?: string; preferredAccountId?: string; preferredRecipientAddress?: string;
+        preferredProvider?: string; preferredAccountId?: string; preferredRecipientAddress?: string; preferredRecipientFallbackAddress?: string;
     },
 ): Promise<SendResult[]> => {
     const s = await getCommSettings(db);
@@ -264,7 +264,7 @@ export const sendWhatsApp = async (
 
     const recipients = uniq(to.map(t => normalizePhone(t)));
     const results: SendResult[] = [];
-    const log = (r: SendResult, via: string) => {
+    const log = (r: SendResult, via: string, deliverySender: WhatsAppSender = sender!) => {
         results.push(r);
         db.collection('whatsapp_logs').insertOne({
             to: r.to, message, status: r.status, error: r.error || null, messageId: r.messageId || null,
@@ -277,24 +277,60 @@ export const sendWhatsApp = async (
             direction: 'outbound',
             status: r.status,
             error: r.error || null,
-            accountPhoneId: sender.kind === 'api' ? sender.phoneId : null,
-            accountProvider: sender.provider,
-            accountId: sender.kind === 'api' ? sender.phoneId : sender.sessionId,
+            accountPhoneId: deliverySender.kind === 'api' ? deliverySender.phoneId : null,
+            accountProvider: deliverySender.provider,
+            accountId: deliverySender.kind === 'api' ? deliverySender.phoneId : deliverySender.sessionId,
         }).catch(() => {});
+    };
+
+    const sendViaApi = async (apiSender: Extract<WhatsAppSender, { kind: 'api' }>, recipient: string) => {
+        const resp = await fetch(`https://graph.facebook.com/v19.0/${apiSender.phoneId}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiSender.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messaging_product: 'whatsapp', to: recipient, type: 'text', text: { preview_url: false, body: message } }),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok || !Array.isArray(data?.messages)) throw new Error(data?.error?.message || `WhatsApp API returned HTTP ${resp.status}`);
+        return String(data.messages[0]?.id || '');
     };
 
     // ── WhatsApp Web session (school or shared platform account) ───────────────
     if (sender.kind === 'qr') {
+        const isGroupConversation = /@g\.us$/i.test(String(preferredRecipientAddress || '').trim());
+        // Keep messages on the selected account first. If its QR session rejects
+        // the message, use that same owner's configured Meta account as a recovery
+        // route, never another tenant's or the platform's credentials.
+        const fallbackApi: Extract<WhatsAppSender, { kind: 'api' }> | null = !isGroupConversation && sender.provider === 'qr'
+            && s.whatsappAccountMode !== 'platform'
+            && s.whatsappEnabled === true
+            && String(s.whatsappApiKey || '').trim() && String(s.whatsappPhoneNumberId || '').trim()
+                ? { kind: 'api', provider: 'api', token: String(s.whatsappApiKey).trim(), phoneId: String(s.whatsappPhoneNumberId).trim() }
+                : !isGroupConversation && sender.provider === 'platform_qr'
+                    && s.whatsappAccountMode === 'platform'
+                    && s.whatsappEnabled === true
+                    && String(process.env.WHATSAPP_TOKEN || '').trim() && String(process.env.WHATSAPP_PHONE_ID || '').trim()
+                        ? { kind: 'api', provider: 'platform_api', token: String(process.env.WHATSAPP_TOKEN).trim(), phoneId: String(process.env.WHATSAPP_PHONE_ID).trim() }
+                        : null;
         for (const r of recipients) {
             try {
                 const { whatsAppManager } = await import('./whatsapp/SessionManager');
-                const chatJid = recipients.length === 1 && /^(?:\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/i.test(String(preferredRecipientAddress || '').trim())
+                const chatJid = recipients.length === 1 && /^(?:[\d-]+)(?::\d+)?@(s\.whatsapp\.net|lid|g\.us)$/i.test(String(preferredRecipientAddress || '').trim())
                     ? String(preferredRecipientAddress).trim()
                     : r;
-                const sent = await whatsAppManager.sendText(sender.sessionId, chatJid, message);
+                const sent = await whatsAppManager.sendText(sender.sessionId, chatJid, message, preferredRecipientFallbackAddress);
                 log({ to: r, status: 'sent', messageId: sent.id }, sender.provider);
             } catch (e: any) {
-                log({ to: r, status: 'failed', error: e.message }, sender.provider);
+                if (fallbackApi) {
+                    try {
+                        const messageId = await sendViaApi(fallbackApi, r);
+                        log({ to: r, status: 'sent', messageId }, fallbackApi.provider, fallbackApi);
+                        continue;
+                    } catch (fallbackError: any) {
+                        log({ to: r, status: 'failed', error: `${e?.message || 'QR send failed'}; ${fallbackApi.provider} fallback failed: ${fallbackError?.message || 'send failed'}` }, sender.provider);
+                        continue;
+                    }
+                }
+                log({ to: r, status: 'failed', error: e?.message || 'QR send failed' }, sender.provider);
             }
         }
         return results;
@@ -303,16 +339,10 @@ export const sendWhatsApp = async (
     // ── Meta Cloud API ─────────────────────────────────────────────────────────
     for (const r of recipients) {
         try {
-            const resp = await fetch(`https://graph.facebook.com/v19.0/${sender.phoneId}/messages`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${sender.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ messaging_product: 'whatsapp', to: r, type: 'text', text: { preview_url: false, body: message } }),
-            });
-            const data: any = await resp.json().catch(() => ({}));
-            const ok = resp.ok && Array.isArray(data?.messages);
-            log({ to: r, status: ok ? 'sent' : 'failed', messageId: data?.messages?.[0]?.id, error: ok ? null : (data?.error?.message || `HTTP ${resp.status}`) }, sender.provider);
+            const messageId = await sendViaApi(sender, r);
+            log({ to: r, status: 'sent', messageId }, sender.provider);
         } catch (e: any) {
-            log({ to: r, status: 'failed', error: e.message }, sender.provider);
+            log({ to: r, status: 'failed', error: e?.message || 'WhatsApp API send failed' }, sender.provider);
         }
     }
     return results;

@@ -14,16 +14,12 @@
  */
 import { EventEmitter } from 'events';
 import { Db } from 'mongodb';
-import * as baileys from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import { getMetaDb, getTenantDb, subdomainToDbName } from '../../lib/mongodb';
 import { useMongoAuthState, MongoAuthState } from './mongoAuthStore';
+import { loadBaileys } from './baileysLoader';
 import { logEvent, makeSilentLogger } from './logger';
 import { recordPlatformWhatsAppMessage, recordWhatsAppMessage } from './inbox.service';
-
-// makeWASocket is the DEFAULT export; the rest are NAMED exports.
-const makeWASocket = (baileys as any).default || (baileys as any).makeWASocket;
-const { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore } = baileys as any;
 
 const QR_TTL_MS = 20_000;             // WhatsApp QR validity window (~20s)
 const MAX_RECONNECT_ATTEMPTS = 5;
@@ -186,6 +182,10 @@ class WhatsAppSessionManager extends EventEmitter {
         const tenant = await this.resolveTenant(schoolId);
         if (!tenant) throw new Error('School not found');
 
+        const baileys = await loadBaileys();
+        const makeWASocket = (baileys as any).default || (baileys as any).makeWASocket;
+        const { fetchLatestBaileysVersion, makeCacheableSignalKeyStore } = baileys as any;
+
         // Fail loudly (and clearly) if the Baileys helpers didn't resolve — this is
         // the symptom behind "initAuthCreds is not a function" on a stale build.
         if (typeof makeWASocket !== 'function') {
@@ -227,9 +227,18 @@ class WhatsAppSessionManager extends EventEmitter {
             browser: ['ShuleCloud', 'Chrome', '1.0.0'],
             markOnlineOnConnect: true,        // present as online so the phone delivers messages live
             syncFullHistory: false,
-            // Required by Baileys' retry/decrypt path — its absence is the usual
-            // cause of "unexpected error in 'init queries'" and undelivered msgs.
-            getMessage: async () => undefined,
+            // Restore text messages for Baileys' retry path. Returning undefined
+            // for every key breaks legitimate resend requests after reconnects.
+            getMessage: async (key: any) => {
+                if (!key?.id) return undefined;
+                const stored = await session.db.collection<any>('whatsapp_messages').findOne(
+                    { _id: String(key.id) },
+                    { projection: { text: 1, messageType: 1, direction: 1 } },
+                ).catch(() => null);
+                if (!stored || stored.messageType !== 'text' || !stored.text) return undefined;
+                if ((stored.direction === 'outbound') !== !!key.fromMe) return undefined;
+                return { conversation: String(stored.text) };
+            },
             msgRetryCounterCache: session.retryCache,
         });
         session.sock = sock;
@@ -242,7 +251,8 @@ class WhatsAppSessionManager extends EventEmitter {
                     const fromMe = msg?.key?.fromMe;
                     const remoteJid: string = msg?.key?.remoteJid || '';
                     const remoteJidAlt: string = msg?.key?.remoteJidAlt || '';
-                    if (!remoteJid || remoteJid.endsWith('@g.us')) continue;
+                    if (!remoteJid) continue;
+                    const isGroup = remoteJid.endsWith('@g.us');
                     const content = msg?.message || {};
                     const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || '';
                     const messageType = Object.keys(content)[0]?.replace(/Message$/, '') || 'text';
@@ -267,6 +277,8 @@ class WhatsAppSessionManager extends EventEmitter {
                         // Persist the exact JID; stripping it to digits and rebuilding
                         // an @s.whatsapp.net JID makes those replies fail as bad-request.
                         chatJid: remoteJid,
+                        chatJidAlt: /@s\.whatsapp\.net$/i.test(remoteJidAlt) ? remoteJidAlt : null,
+                        isGroup,
                         text: text || `[${messageType} message]`,
                         direction: fromMe ? 'outbound' : 'inbound',
                         status: fromMe ? 'sent' : 'received',
@@ -276,10 +288,14 @@ class WhatsAppSessionManager extends EventEmitter {
                         accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr',
                         accountId: schoolId,
                     } as const;
-                    recordWhatsAppMessage(session.db, inboxMessage).catch(() => {});
-                    if (schoolId === 'platform' && !fromMe) {
-                        recordPlatformWhatsAppMessage(inboxMessage).catch(() => {});
-                    }
+                    void (async () => {
+                        if (isGroup) {
+                            const metadata = await session.sock.groupMetadata(remoteJid).catch(() => null);
+                            (inboxMessage as any).groupName = metadata?.subject || null;
+                        }
+                        await recordWhatsAppMessage(session.db, inboxMessage);
+                        if (schoolId === 'platform' && !fromMe) await recordPlatformWhatsAppMessage(inboxMessage);
+                    })().catch((error: any) => logEvent(schoolId, 'error', { operation: 'persist_inbox_message', message: error?.message || String(error) }));
                     session.lastSeen = new Date();
                     if (text) session.decryptFails = 0;   // a readable message → keys are healthy
                 }
@@ -335,6 +351,7 @@ class WhatsAppSessionManager extends EventEmitter {
         if (connection === 'close') {
             s.connecting = false;
             const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
+            const { DisconnectReason } = await loadBaileys();
             const loggedOut = statusCode === DisconnectReason.loggedOut;
 
             if (loggedOut) {
@@ -420,8 +437,22 @@ class WhatsAppSessionManager extends EventEmitter {
         };
     }
 
-    /** Send a text message (foundation for broadcasts / reminders / results). */
-    async sendText(schoolId: string, toPhone: string, text: string): Promise<{ id?: string }> {
+    /** Fetch the groups joined by this connected WhatsApp account. */
+    async getGroups(schoolId: string): Promise<Array<{ jid: string; name: string; participants: number }>> {
+        const session = this.sessions.get(schoolId);
+        if (!session || session.status !== 'connected' || !session.sock) {
+            throw new Error('WhatsApp is not connected. Reconnect the QR account, then load its groups.');
+        }
+        const groups = await session.sock.groupFetchAllParticipating();
+        return Object.entries(groups || {}).map(([jid, value]: [string, any]) => ({
+            jid,
+            name: String(value?.subject || value?.name || jid),
+            participants: Array.isArray(value?.participants) ? value.participants.length : 0,
+        })).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    /** Send a text message, retrying the stored phone alias if WhatsApp rejects an LID. */
+    async sendText(schoolId: string, toPhone: string, text: string, fallbackAddress?: string): Promise<{ id?: string }> {
         let s = this.sessions.get(schoolId);
 
         // The stored record may say connected while this process has no live
@@ -443,11 +474,24 @@ class WhatsAppSessionManager extends EventEmitter {
                 ? 'The owner WhatsApp session is not live. Open Owner → WhatsApp settings, reconnect the account, then try again.'
                 : 'WhatsApp is not connected. Open Communications → WhatsApp Integration and scan the QR code.');
         }
-        const address = String(toPhone || '').trim();
-        const jid = /^(?:\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/i.test(address)
+        const toJid = (address: string) => /^(?:[\d-]+)(?::\d+)?@(s\.whatsapp\.net|lid|g\.us)$/i.test(address)
             ? address
             : `${address.replace(/[^\d]/g, '')}@s.whatsapp.net`;
-        const sent = await s.sock.sendMessage(jid, { text });
+        const jid = toJid(String(toPhone || '').trim());
+        if (!/^\d[\d:-]*@(s\.whatsapp\.net|lid|g\.us)$/i.test(jid)) throw new Error('WhatsApp recipient address is invalid.');
+        let sent: any;
+        try {
+            sent = await s.sock.sendMessage(jid, { text });
+        } catch (primaryError: any) {
+            const alternate = fallbackAddress ? toJid(String(fallbackAddress).trim()) : '';
+            if (!alternate || alternate === jid || !/@lid$/i.test(jid)) throw primaryError;
+            logEvent(schoolId, 'send_retry', { reason: primaryError?.message || 'primary address rejected', addressType: 'lid_to_phone_alias' });
+            try {
+                sent = await s.sock.sendMessage(alternate, { text });
+            } catch (fallbackError: any) {
+                throw new Error(`WhatsApp rejected both the chat address and its phone alias: ${fallbackError?.message || primaryError?.message || 'send failed'}`);
+            }
+        }
         this.emitTo(schoolId, 'message_sent', { to: jid, text });
         recordWhatsAppMessage(s.db, {
             messageId: sent?.key?.id, phone: jid, chatJid: jid, text, direction: 'outbound', status: 'sent',

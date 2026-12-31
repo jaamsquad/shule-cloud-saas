@@ -27,6 +27,18 @@ const PORTAL_PREFIXES: Record<string, PortalType> = {
 };
 
 const RESERVED = new Set(["www", "app", "api", "admin", "support", "mail"]);
+const SAAS_ROOT_DOMAIN = String(import.meta.env.VITE_SAAS_ROOT_DOMAIN || "shulecloud.com").trim().toLowerCase();
+
+const isIpAddress = (host: string) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+const isBareLocalHost = (host: string) => host === "localhost" || isIpAddress(host);
+const isLocalTenantHost = (host: string) => host.endsWith(".localhost");
+const isPlatformHost = (host: string) => host === SAAS_ROOT_DOMAIN || host.endsWith(`.${SAAS_ROOT_DOMAIN}`) || isLocalTenantHost(host);
+
+/** Return the browser host only when it is a tenant-owned custom domain. */
+export function currentCustomDomain(): string | null {
+    const host = window.location.hostname.toLowerCase().replace(/\.$/, "");
+    return !isBareLocalHost(host) && !isPlatformHost(host) ? host : null;
+}
 
 export interface PortalContext {
     portal: PortalType;
@@ -37,27 +49,30 @@ export function resolvePortal(hostname?: string): PortalContext {
     const host = (hostname ?? window.location.hostname).split(":")[0].toLowerCase();
 
     // bare localhost / loopback IP → public marketing site
-    if (host === "localhost" || host === "127.0.0.1" || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    if (isBareLocalHost(host)) {
         return { portal: "public", tenantSubdomain: null };
     }
 
     const parts = host.split(".");
     const first = parts[0];
+    const onPlatformDomain = isPlatformHost(host);
 
-    if (first === "owner") return { portal: "owner", tenantSubdomain: null };
+    if (onPlatformDomain && first === "owner") return { portal: "owner", tenantSubdomain: null };
 
     // students.<tenant>.<...> / staff.<tenant>.<...> / parent.<tenant>.<...>
-    if (PORTAL_PREFIXES[first]) {
+    if (onPlatformDomain && PORTAL_PREFIXES[first]) {
         const rest = parts.slice(1).filter(p => p !== "localhost");
         return { portal: PORTAL_PREFIXES[first], tenantSubdomain: rest[0] || null };
     }
 
-    // <tenant>.localhost  or  <tenant>.<domain>.<tld>
-    if (!RESERVED.has(first)) {
-        if ((parts.length === 2 && parts[1] === "localhost") || parts.length > 2) {
-            return { portal: "tenant", tenantSubdomain: first };
-        }
+    // Platform school subdomains are known from the platform root. A customer's
+    // custom domain cannot reveal its tenant slug, so the API resolves it from
+    // the verified x-tenant-domain header instead.
+    if (onPlatformDomain && !RESERVED.has(first) && host !== SAAS_ROOT_DOMAIN) {
+        return { portal: "tenant", tenantSubdomain: first };
     }
+
+    if (!onPlatformDomain && host.includes(".")) return { portal: "tenant", tenantSubdomain: null };
 
     return { portal: "public", tenantSubdomain: null };
 }
@@ -86,6 +101,8 @@ export function makePortalApi(tokenKey: string, basePath: string = "/auth") {
         if (token) cfg.headers.Authorization = `Bearer ${token}`;
         const sub = currentTenantSubdomain();
         if (sub) cfg.headers["x-tenant-subdomain"] = sub;
+        const customDomain = currentCustomDomain();
+        if (customDomain) cfg.headers["x-tenant-domain"] = customDomain;
         return cfg;
     });
     // An expired or rejected portal session goes to the school's one login page.

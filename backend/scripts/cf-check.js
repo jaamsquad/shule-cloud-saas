@@ -24,7 +24,7 @@ async function cf(path, init = {}) {
 
 (async () => {
     console.log('── Config ───────────────────────────────');
-    console.log('token set :', token ? `yes (${token.slice(0, 4)}…${token.slice(-4)})` : 'NO');
+    console.log('token set :', token ? 'yes' : 'NO');
     console.log('zoneId    :', zoneId || 'NO');
     console.log('saas root :', root || '(unset)');
     console.log('cname tgt :', target || '(unset)');

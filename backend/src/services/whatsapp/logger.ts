@@ -51,11 +51,26 @@ type WaEventType =
  */
 export function makeSilentLogger(): any {
     const noop = () => {};
+    const printable = (value: any): any => {
+        if (value instanceof Error) {
+            const details: Record<string, any> = { message: value.message, name: value.name };
+            const error = value as any;
+            if (error.output?.statusCode) details.statusCode = error.output.statusCode;
+            if (error.data?.tag) details.tag = error.data.tag;
+            if (error.data?.attrs?.type) details.type = error.data.attrs.type;
+            return details;
+        }
+        if (value && typeof value === 'object') {
+            const error = value.err instanceof Error ? value.err : value.error instanceof Error ? value.error : null;
+            return error ? { ...value, err: printable(error) } : value;
+        }
+        return value;
+    };
     const logger: any = {
         level: 'silent',
         trace: noop, debug: noop, info: noop, warn: noop,
-        error: (...args: any[]) => console.error('[baileys]', ...args.filter(a => typeof a !== 'object')),
-        fatal: (...args: any[]) => console.error('[baileys:fatal]', ...args.filter(a => typeof a !== 'object')),
+        error: (...args: any[]) => console.error('[baileys]', ...args.map(printable)),
+        fatal: (...args: any[]) => console.error('[baileys:fatal]', ...args.map(printable)),
     };
     logger.child = () => logger;   // Baileys calls logger.child({...})
     return logger;

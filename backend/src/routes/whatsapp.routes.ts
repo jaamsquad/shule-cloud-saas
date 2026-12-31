@@ -386,6 +386,8 @@ router.get('/whatsapp/inbox', async (req, res) => {
             lastMessage: row.lastMessage || '', lastMessageAt: row.lastMessageAt || row.updatedAt,
             lastDirection: row.lastDirection || null, unreadCount: Number(row.unreadCount || 0),
             accountProvider: row.accountProvider || null,
+            isGroup: row.isGroup === true, groupName: row.groupName || null,
+            chatJid: row.chatJid || null, chatJidAlt: row.chatJidAlt || null,
         })));
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
@@ -397,7 +399,7 @@ router.get('/whatsapp/inbox/:phone/messages', async (req, res) => {
         const db = req.tenantDb;
         if (!db) return res.status(401).json({ message: 'School database is unavailable' });
         const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
-        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
+        if (phone.length < 8 || phone.length > 30) return res.status(400).json({ message: 'Invalid conversation address' });
         await db.collection<any>('whatsapp_conversations').updateOne({ _id: phone }, { $set: { unreadCount: 0 } });
         await db.collection('whatsapp_messages').updateMany({ conversationId: phone, direction: 'inbound', readAt: { $exists: false } }, { $set: { readAt: new Date() } });
         const limit = Math.max(1, Math.min(250, Number(req.query.limit) || 150));
@@ -412,6 +414,98 @@ router.get('/whatsapp/inbox/:phone/messages', async (req, res) => {
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 
+// Sync the groups currently joined by this school's linked QR account.
+router.get('/whatsapp/inbox/groups', async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const groups = await whatsAppManager.getGroups(schoolId);
+        const now = new Date();
+        const rows = await Promise.all(groups.map(async group => {
+            const phone = normalizeWhatsAppPhone(group.jid);
+            if (!phone) return null;
+            await db.collection<any>('whatsapp_conversations').updateOne(
+                { _id: phone },
+                { $set: { phone, chatJid: group.jid, isGroup: true, groupName: group.name, accountProvider: 'qr', accountId: schoolId, updatedAt: now }, $setOnInsert: { lastMessage: '', lastMessageAt: now, lastDirection: null, unreadCount: 0, createdAt: now } },
+                { upsert: true },
+            );
+            return { id: phone, phone, contactName: group.name, groupName: group.name, isGroup: true, lastMessage: '', lastMessageAt: now, lastDirection: null, unreadCount: 0, accountProvider: 'qr', chatJid: group.jid, participants: group.participants };
+        }));
+        res.json(rows.filter(Boolean));
+    } catch (e: any) { res.status(503).json({ message: e?.message || 'Could not load groups from the connected WhatsApp account' }); }
+});
+
+router.post('/whatsapp/inbox/:phone/contact', rateLimit(30, 60_000), async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        const name = String(req.body?.name || '').trim().slice(0, 120);
+        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Enter a valid phone number before saving this contact' });
+        if (!name) return res.status(400).json({ message: 'Contact name is required' });
+        const now = new Date();
+        await db.collection<any>('whatsapp_contacts').updateOne(
+            { _id: phone },
+            { $set: { phone, name, updatedAt: now }, $setOnInsert: { createdAt: now, createdBy: req.tenantContext?.user?.staffId || null } },
+            { upsert: true },
+        );
+        await db.collection<any>('whatsapp_conversations').updateOne({ _id: phone }, { $set: { contactName: name, updatedAt: now } });
+        res.json({ ok: true, phone, name });
+    } catch (e: any) { res.status(500).json({ message: e?.message || 'Could not save contact' }); }
+});
+
+router.post('/whatsapp/inbox/:phone/result', rateLimit(15, 60_000), async (req, res) => {
+    const schoolId = requireSchool(req, res); if (!schoolId) return;
+    if (!(await requireWhatsAppInboxAccess(req, res))) return;
+    try {
+        const db = req.tenantDb;
+        if (!db) return res.status(401).json({ message: 'School database is unavailable' });
+        const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+        if (phone.length < 8 || phone.length > 30) return res.status(400).json({ message: 'Invalid conversation address' });
+        const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
+        if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
+        if (conversation.isGroup || String(conversation.chatJid || '').endsWith('@g.us')) {
+            return res.status(400).json({ message: 'Student results can only be sent in a one-to-one chat.' });
+        }
+        const studentId = String(req.body?.studentId || '');
+        const examId = String(req.body?.examId || '');
+        if (!ObjectId.isValid(studentId) || !ObjectId.isValid(examId)) return res.status(400).json({ message: 'Choose a student and exam.' });
+        const exam = await db.collection('exams').findOne({ _id: new ObjectId(examId) });
+        if (!exam) return res.status(404).json({ message: 'The selected exam was not found.' });
+        const requestedYear = String(req.body?.year || '').trim();
+        const requestedTerm = String(req.body?.term || '').trim();
+        const examYear = String(exam.academicYear || exam.year || '').trim();
+        const examTerm = String(exam.term || exam.termName || '').trim();
+        if (requestedYear && examYear !== requestedYear) return res.status(400).json({ message: 'The selected exam does not belong to that academic year.' });
+        if (requestedTerm && examTerm.toLowerCase() !== requestedTerm.toLowerCase()) return res.status(400).json({ message: 'The selected exam does not belong to that term.' });
+        const { resultSnapshot, resultText } = await import('../lib/resultLink');
+        const snapshot = await resultSnapshot(db, examId, studentId);
+        if (!snapshot) return res.status(409).json({ message: 'Published results for this student and exam are not available.' });
+        const schoolName = String(req.tenantContext?.tenantSubdomain || 'School');
+        const message = `${schoolName}\n${resultText(snapshot)}`;
+        if (message.length > 4096) return res.status(413).json({ message: 'This result is too long for one WhatsApp message. Send a shorter result summary.' });
+        const actor = req.tenantContext?.user;
+        const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
+            to: [phone], message, schoolId, createdBy: actor?.staffId || undefined, audience: 'whatsapp_inbox_result',
+            preferredProvider: conversation.accountProvider || undefined,
+            preferredAccountId: conversation.accountId || conversation.accountPhoneId || undefined,
+            preferredRecipientAddress: conversation.chatJid || undefined,
+            preferredRecipientFallbackAddress: conversation.chatJidAlt || undefined,
+        });
+        const sent = results.some(result => result.status === 'sent');
+        if (!sent) {
+            const message = results.find(result => result.error)?.error || 'WhatsApp could not send this result.';
+            logEvent(schoolId, 'error', { operation: 'inbox_result', provider: conversation.accountProvider || 'auto', reason: message });
+            return res.status(502).json({ message, results });
+        }
+        res.json({ ok: true, studentName: snapshot.studentName, examTitle: snapshot.examTitle, results });
+    } catch (e: any) { res.status(400).json({ message: e?.message || 'Could not send the selected result' }); }
+});
+
 router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, res) => {
     const schoolId = requireSchool(req, res); if (!schoolId) return;
     if (!(await requireWhatsAppInboxAccess(req, res))) return;
@@ -420,16 +514,16 @@ router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, r
         if (!db) return res.status(401).json({ message: 'School database is unavailable' });
         const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
         const text = String(req.body?.message || '').trim();
-        if (phone.length < 8 || phone.length > 15) return res.status(400).json({ message: 'Invalid conversation phone number' });
+        if (phone.length < 8 || phone.length > 30) return res.status(400).json({ message: 'Invalid conversation address' });
         if (!text) return res.status(400).json({ message: 'Message is required' });
         if (text.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters' });
         const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
         if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
         // Older inbox rows predate chatJid storage. Recover the most recent
         // original WhatsApp address from the message history where available.
-        const latestAddress = conversation.chatJid ? null : await db.collection<any>('whatsapp_messages').findOne(
+        const latestAddress = conversation.chatJid && conversation.chatJidAlt ? null : await db.collection<any>('whatsapp_messages').findOne(
             { conversationId: phone, chatJid: { $type: 'string', $ne: '' } },
-            { sort: { timestamp: -1 }, projection: { chatJid: 1 } },
+            { sort: { timestamp: -1 }, projection: { chatJid: 1, chatJidAlt: 1 } },
         );
         const actor = req.tenantContext?.user;
         const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
@@ -441,10 +535,15 @@ router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, r
             // Keep the inbound JID for QR replies. Newer WhatsApp sessions may
             // identify a chat with an @lid address that cannot be rebuilt from digits.
             preferredRecipientAddress: conversation.chatJid || latestAddress?.chatJid || undefined,
+            preferredRecipientFallbackAddress: conversation.chatJidAlt || latestAddress?.chatJidAlt || undefined,
         });
         const sent = results.filter(result => result.status === 'sent').length;
         const failed = results.filter(result => result.status !== 'sent').length;
-        if (!sent) return res.status(502).json({ message: results.find(result => result.error)?.error || 'WhatsApp reply failed', sent, failed });
+        if (!sent) {
+            const message = results.find(result => result.error)?.error || 'WhatsApp reply failed';
+            logEvent(schoolId, 'error', { operation: 'inbox_reply', provider: conversation.accountProvider || 'auto', reason: message });
+            return res.status(502).json({ message, sent, failed });
+        }
         res.json({ ok: true, sent, failed });
     } catch (e: any) { res.status(400).json({ message: e.message }); }
 });

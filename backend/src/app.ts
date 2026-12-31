@@ -74,27 +74,46 @@ import smsWalletRoutes from './routes/smsWallet.routes';
 import liveClassRoutes from './modules/liveclass/liveclass.routes';
 import calendarRoutes from './routes/calendar.routes';
 import driverRoutes from './routes/driver.routes';
+import { getMetaDb } from './lib/mongodb';
 
 console.log('[App] Bootstrapping institutional backend system...');
 const app = express();
 
 // Middleware
-// CORS — allow manwellstore.com, its subdomains (egerton.manwellstore.com,
-// students.egerton.manwellstore.com, …), and localhost for development.
-const ALLOWED_DOMAINS = ['shulecloud.com'];
-const isAllowedOrigin = (origin?: string): boolean => {
+// CORS — allow the platform, local development, and exact tenant custom domains.
+const SAAS_ROOT_DOMAIN = String(process.env.SAAS_ROOT_DOMAIN || 'shulecloud.com').trim().toLowerCase();
+const customOriginCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const isAllowedOrigin = async (origin?: string): Promise<boolean> => {
     if (!origin) return true; // same-origin / server-to-server / curl
     try {
-        const host = new URL(origin).hostname.toLowerCase();
+        const parsed = new URL(origin);
+        const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
         if (host === 'localhost' || host.endsWith('.localhost')) return true;
-        return ALLOWED_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
+        if (host === SAAS_ROOT_DOMAIN || host.endsWith(`.${SAAS_ROOT_DOMAIN}`)) return true;
+        if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') return false;
+        const cacheKey = `${parsed.protocol}//${host}`;
+        const cached = customOriginCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) return cached.allowed;
+        const tenant = await getMetaDb().collection('Tenant').findOne(
+            { customDomain: host, status: 'active', verificationStatus: 'active', sslStatus: 'active' },
+            { projection: { _id: 1 } },
+        );
+        const allowed = !!tenant;
+        // Keep removals and newly verified domains responsive while avoiding a
+        // MongoDB lookup on every browser preflight request.
+        customOriginCache.set(cacheKey, { allowed, expiresAt: Date.now() + (allowed ? 15_000 : 3_000) });
+        if (customOriginCache.size > 2_000) {
+            for (const [key, value] of customOriginCache) if (value.expiresAt <= Date.now()) customOriginCache.delete(key);
+            while (customOriginCache.size > 2_000) customOriginCache.delete(customOriginCache.keys().next().value!);
+        }
+        return allowed;
     } catch { return false; }
 };
 app.use(cors({
-    origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
+    origin: (origin, cb) => { void isAllowedOrigin(origin).then(allowed => cb(null, allowed)).catch(() => cb(null, false)); },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-subdomain', 'x-school-id', 'x-student-id', 'x-device-token', 'x-chat-token'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-subdomain', 'x-tenant-domain', 'x-school-id', 'x-student-id', 'x-device-token', 'x-chat-token'],
 }));
 app.use(morgan('dev'));
 app.use(express.json({

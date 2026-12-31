@@ -9,28 +9,25 @@
  *   { _id: "creds" | "<keyType>-<id>", data: <encrypted-json>, updatedAt }
  */
 import { Db } from 'mongodb';
-import * as baileys from '@whiskeysockets/baileys';
 import type { AuthenticationState, SignalDataTypeMap } from '@whiskeysockets/baileys';
 import { encrypt, decrypt } from '../../lib/crypto';
-
-// These helpers are NAMED exports of Baileys (not on the default export).
-const { initAuthCreds, BufferJSON, proto } = baileys as any;
+import { loadBaileys } from './baileysLoader';
 
 const COLL = 'whatsapp_auth';
 
-const serialize = (value: any): string => encrypt(JSON.stringify(value, BufferJSON.replacer));
-const deserialize = (raw: string): any => JSON.parse(decrypt(raw), BufferJSON.reviver);
+const serialize = (value: any, bufferJSON: any): string => encrypt(JSON.stringify(value, bufferJSON.replacer));
+const deserialize = (raw: string, bufferJSON: any): any => JSON.parse(decrypt(raw), bufferJSON.reviver);
 
-async function readDoc(db: Db, id: string): Promise<any | null> {
+async function readDoc(db: Db, id: string, bufferJSON: any): Promise<any | null> {
     const doc = await db.collection(COLL).findOne({ _id: id as any });
     if (!doc || !doc.data) return null;
-    try { return deserialize(doc.data); } catch { return null; }
+    try { return deserialize(doc.data, bufferJSON); } catch { return null; }
 }
 
-async function writeDoc(db: Db, id: string, value: any): Promise<void> {
+async function writeDoc(db: Db, id: string, value: any, bufferJSON: any): Promise<void> {
     await db.collection(COLL).updateOne(
         { _id: id as any },
-        { $set: { data: serialize(value), updatedAt: new Date() } },
+        { $set: { data: serialize(value, bufferJSON), updatedAt: new Date() } },
         { upsert: true },
     );
 }
@@ -50,7 +47,8 @@ export interface MongoAuthState {
  * Build a Baileys AuthenticationState persisted in the given tenant DB.
  */
 export async function useMongoAuthState(db: Db): Promise<MongoAuthState> {
-    const creds = (await readDoc(db, 'creds')) || initAuthCreds();
+    const { initAuthCreds, BufferJSON, proto } = await loadBaileys() as any;
+    const creds = (await readDoc(db, 'creds', BufferJSON)) || initAuthCreds();
 
     return {
         state: {
@@ -59,7 +57,7 @@ export async function useMongoAuthState(db: Db): Promise<MongoAuthState> {
                 get: async (type, ids) => {
                     const result: { [id: string]: SignalDataTypeMap[typeof type] } = {};
                     await Promise.all(ids.map(async (id) => {
-                        let value = await readDoc(db, `${type}-${id}`);
+                        let value = await readDoc(db, `${type}-${id}`, BufferJSON);
                         if (type === 'app-state-sync-key' && value) {
                             value = proto.Message.AppStateSyncKeyData.fromObject(value);
                         }
@@ -73,14 +71,14 @@ export async function useMongoAuthState(db: Db): Promise<MongoAuthState> {
                         for (const id in (data as any)[type]) {
                             const value = (data as any)[type][id];
                             const docId = `${type}-${id}`;
-                            ops.push(value ? writeDoc(db, docId, value) : removeDoc(db, docId));
+                            ops.push(value ? writeDoc(db, docId, value, BufferJSON) : removeDoc(db, docId));
                         }
                     }
                     await Promise.all(ops);
                 },
             },
         },
-        saveCreds: async () => { await writeDoc(db, 'creds', creds); },
+        saveCreds: async () => { await writeDoc(db, 'creds', creds, BufferJSON); },
         clear: async () => { await db.collection(COLL).deleteMany({}).catch(() => {}); },
     };
 }

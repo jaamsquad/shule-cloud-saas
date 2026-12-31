@@ -1,5 +1,5 @@
 import axios from "axios";
-import { currentTenantSubdomain } from "./portal";
+import { currentCustomDomain, currentTenantSubdomain } from "./portal";
 import { API_ORIGIN } from "./config";
 
 const api = axios.create({
@@ -49,6 +49,11 @@ api.interceptors.request.use((config) => {
         // entire tenant app instantly scopes to that branch's isolated database.
         const activeBranch = localStorage.getItem('active_branch_subdomain');
         if (activeBranch) config.headers['x-tenant-subdomain'] = activeBranch;
+
+        // Custom domains do not encode the tenant slug in their hostname. The
+        // backend validates this host against the registered tenant domain.
+        const customDomain = currentCustomDomain();
+        if (customDomain) config.headers['x-tenant-domain'] = customDomain;
 
         // Org-level auth token (for /org/* calls). Sent alongside; org routes use it,
         // tenant routes ignore it in favour of auth_token above.

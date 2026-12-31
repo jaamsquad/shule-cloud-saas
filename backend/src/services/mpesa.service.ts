@@ -97,10 +97,20 @@ const b64 = (s: string) => Buffer.from(s).toString('base64');
 const tokenCache = new Map<string, { token: string; expires: number }>();
 
 async function requestNewToken(c: MpesaConfig): Promise<{ ok: boolean; status: number; data: any }> {
-    const resp = await fetch(`${c.base}/oauth/v1/generate?grant_type=client_credentials`, {
-        headers: { Authorization: `Basic ${b64(`${c.key}:${c.secret}`)}` },
-    });
-    const data: any = await resp.json().catch(() => ({}));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    let resp: Response;
+    try {
+        resp = await fetch(`${c.base}/oauth/v1/generate?grant_type=client_credentials`, {
+            headers: { Authorization: `Basic ${b64(`${c.key}:${c.secret}`)}`, Accept: 'application/json' },
+            signal: controller.signal,
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+    const raw = await resp.text().catch(() => '');
+    let data: any = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     return { ok: resp.ok && !!data.access_token, status: resp.status, data };
 }
 
@@ -123,20 +133,24 @@ async function getAccessTokenFor(c: Pick<MpesaConfig, 'base' | 'env'>, key: stri
     const cached = tokenCache.get(cacheKey);
     if (cached && cached.expires > Date.now() + 60_000) return cached.token;
 
-    // Safaricom's OAuth endpoint occasionally 400s a token request that
-    // immediately follows another one for the same Consumer Key (e.g. clicking
-    // "Test Connection" then "Register C2B URLs" seconds apart) — retry with
-    // increasing backoff before surfacing an error. A CONSISTENT failure across
-    // all attempts (same status, same empty body) usually means the credentials
-    // themselves are wrong for this environment, not a transient rate limit.
+    // Retry transient network, timeout, throttle, and server failures. Fail fast
+    // for stable 4xx responses such as the production HTTP 400 in the server
+    // logs: repeated requests cannot repair rejected app credentials/config.
     const delays = [1200, 2500, 4000];
-    let ok = false, status = 0, data: any = {};
+    let ok = false, status = 0, data: any = {}, networkError = '';
     for (let attempt = 0; attempt <= delays.length; attempt++) {
-        ({ ok, status, data } = await requestNewToken({ ...c, key, secret } as MpesaConfig));
+        networkError = '';
+        try {
+            ({ ok, status, data } = await requestNewToken({ ...c, key, secret } as MpesaConfig));
+        } catch (error: any) {
+            status = 0;
+            networkError = error?.name === 'AbortError' ? 'Safaricom OAuth request timed out' : String(error?.message || 'Network request failed');
+        }
         if (ok) break;
         console.error(`[M-PESA] OAuth token request failed (attempt ${attempt + 1}/${delays.length + 1}):`, JSON.stringify({
-            status, base: c.base, env: c.env, keyTail: key.slice(-4), response: data,
+            status, base: c.base, env: c.env, networkError: networkError || undefined,
         }));
+        if (status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429) break;
         if (attempt < delays.length) await new Promise(r => setTimeout(r, delays[attempt]));
     }
     if (!ok) {
@@ -144,7 +158,9 @@ async function getAccessTokenFor(c: Pick<MpesaConfig, 'base' | 'env'>, key: stri
         // production, etc.) instead of a generic "HTTP 400" that hides the cause.
         const reason = data?.errorMessage || data?.error_description || data?.error
             || (Object.keys(data || {}).length === 0
-                ? `HTTP ${status} with an empty response — this consistently means Safaricom rejected the Consumer Key/Secret for the "${c.env}" environment (wrong environment, expired/revoked app, or a typo), not a temporary issue`
+                ? status === 400
+                    ? `Safaricom returned HTTP 400 for the ${c.env} OAuth endpoint. Confirm the Consumer Key and Secret belong to the same Daraja app, that the app is approved for ${c.env}, and that these are not sandbox credentials. The configured key/secret cannot be validated from this server.`
+                    : networkError || `HTTP ${status} with an empty response`
                 : `HTTP ${status}`);
         throw new Error(`Failed to obtain M-PESA token: ${reason}`);
     }

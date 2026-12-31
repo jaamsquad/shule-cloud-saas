@@ -33,8 +33,31 @@ export const tenancyMiddleware = async (req: Request, res: Response, next: NextF
 
     const host = (req.headers.host || '').split(':')[0];
     const xTenant = req.headers['x-tenant-subdomain'];
+    const xTenantDomain = req.headers['x-tenant-domain'];
 
     let subdomain = typeof xTenant === 'string' ? xTenant.trim().toLowerCase() : null;
+    let resolvedTenant: any = null;
+
+    // Custom hostnames are sent by the browser as a separate header because
+    // API calls go to api.<platform-domain>, not to the school's hostname.
+    // Resolve only exact registered domains and let the normal tenant/JWT guard
+    // below enforce school isolation.
+    if (typeof xTenantDomain === 'string' && xTenantDomain.trim()) {
+        const customDomain = xTenantDomain.trim().toLowerCase().replace(/\.$/, '');
+        try {
+            resolvedTenant = await getMetaDb().collection('Tenant').findOne({ customDomain });
+            if (!resolvedTenant?.subdomain || resolvedTenant.status !== 'active') {
+                return res.status(404).json({ message: 'This custom domain is not connected to an active school.' });
+            }
+            if (resolvedTenant.verificationStatus !== 'active' || resolvedTenant.sslStatus !== 'active') {
+                return res.status(503).json({ message: 'This custom domain is still being verified. Please use the school ShuleCloud address until activation is complete.' });
+            }
+            subdomain = String(resolvedTenant.subdomain).trim().toLowerCase();
+        } catch (e) {
+            console.error('[Tenancy] Custom domain lookup error:', e);
+            return res.status(500).json({ message: 'Could not resolve this custom domain.' });
+        }
+    }
 
     // Query-param fallback — needed for EventSource/SSE, which cannot set headers.
     if (!subdomain && typeof req.query?.subdomain === 'string') {
@@ -65,8 +88,9 @@ export const tenancyMiddleware = async (req: Request, res: Response, next: NextF
     // continue as if requested via the school's subdomain.
     if (!subdomain && host && host.includes('.') && !host.endsWith('.localhost')) {
         try {
-            const t = await getMetaDb().collection('Tenant').findOne({ customDomain: host.toLowerCase() });
-            if (t?.subdomain) subdomain = String(t.subdomain).toLowerCase();
+            const hostname = host.toLowerCase().replace(/\.$/, '');
+            const t = await getMetaDb().collection('Tenant').findOne({ customDomain: hostname, status: 'active', verificationStatus: 'active', sslStatus: 'active' });
+            if (t?.subdomain) { resolvedTenant = t; subdomain = String(t.subdomain).toLowerCase(); }
         } catch { /* ignore — fall through to subdomain resolution */ }
     }
 
@@ -107,7 +131,7 @@ export const tenancyMiddleware = async (req: Request, res: Response, next: NextF
         const metaDb = getMetaDb();
         const esc = String(subdomain).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // Case/space-insensitive — the stored subdomain may be "Egerton".
-        const tenant = await metaDb.collection('Tenant').findOne({ subdomain: { $regex: `^\\s*${esc}\\s*$`, $options: 'i' } })
+        const tenant = resolvedTenant || await metaDb.collection('Tenant').findOne({ subdomain: { $regex: `^\\s*${esc}\\s*$`, $options: 'i' } })
             || await metaDb.collection('Tenant').findOne({ subdomain });
 
         if (!tenant) {

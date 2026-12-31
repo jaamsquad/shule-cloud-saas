@@ -13,16 +13,28 @@ const API_BASE = 'https://api.cloudflare.com/client/v4';
 export const cfConfig = () => ({
     token: process.env.CLOUDFLARE_API_TOKEN || process.env.CF_API_TOKEN || '',
     zoneId: process.env.CLOUDFLARE_ZONE_ID || process.env.CF_ZONE_ID || '',
+    hasExplicitTarget: !!(
+        process.env.CLOUDFLARE_SAAS_TARGET ||
+        process.env.CLOUDFLARE_FALLBACK_ORIGIN ||
+        process.env.CF_SAAS_TARGET
+    ),
     target:
         process.env.CLOUDFLARE_SAAS_TARGET ||
         process.env.CLOUDFLARE_FALLBACK_ORIGIN ||
         process.env.CF_SAAS_TARGET ||
-        (process.env.SAAS_ROOT_DOMAIN ? `cname.${String(process.env.SAAS_ROOT_DOMAIN).toLowerCase()}` : ''),
+        `cname.${String(process.env.SAAS_ROOT_DOMAIN || 'shulecloud.com').trim().toLowerCase()}`,
 });
+
+export const isCloudflareApiConfigured = (): boolean => {
+    const c = cfConfig();
+    return !!(c.token && c.zoneId);
+};
 
 export const isCloudflareConfigured = (): boolean => {
     const c = cfConfig();
-    return !!(c.token && c.zoneId);
+    // Production must use the actual Cloudflare for SaaS target configured on
+    // the zone. The guessed cname.<root> value is only a development fallback.
+    return !!(isCloudflareApiConfigured() && c.target && (process.env.NODE_ENV !== 'production' || c.hasExplicitTarget));
 };
 
 class CloudflareError extends Error {
@@ -41,10 +53,18 @@ async function cfFetch(path: string, init: RequestInit, attempt = 1): Promise<an
 
     const MAX_ATTEMPTS = 3;
     try {
-        const resp = await fetch(`${API_BASE}/zones/${zoneId}${path}`, {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12_000);
+        let resp: Response;
+        try {
+            resp = await fetch(`${API_BASE}/zones/${encodeURIComponent(zoneId)}${path}`, {
             ...init,
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers || {}) },
-        });
+                signal: controller.signal,
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers || {}) },
+            });
+        } finally {
+            clearTimeout(timeout);
+        }
         const data: any = await resp.json().catch(() => ({}));
         if (!resp.ok || data?.success === false) {
             const raw = data?.errors?.[0]?.message || `Cloudflare API error (HTTP ${resp.status})`;
@@ -52,12 +72,13 @@ async function cfFetch(path: string, init: RequestInit, attempt = 1): Promise<an
             // Translate Cloudflare's terse auth/permission errors into actionable text.
             let msg = raw;
             if (resp.status === 401 || resp.status === 403 || /authentication error/i.test(raw) || code === 9109 || code === 10000) {
-                msg = 'Cloudflare rejected the API token. Ensure CF_API_TOKEN is valid and has "SSL and Certificates: Edit" + "Zone: Read" on the shulecloud.com zone, and that the Zone ID is correct.';
+                msg = `Cloudflare rejected the API token. Ensure it has "SSL and Certificates: Edit" and "Zone: Read" on the ${String(process.env.SAAS_ROOT_DOMAIN || 'shulecloud.com').toLowerCase()} zone, and that the Zone ID is correct.`;
             } else if (/cloudflare for saas|custom hostname|not entitled|not enabled/i.test(raw)) {
                 msg = 'Cloudflare for SaaS is not enabled on this zone. Enable it under SSL/TLS → Custom Hostnames and set a Fallback Origin.';
             }
             const retryable = resp.status >= 500 || resp.status === 429;
-            if (retryable && attempt < MAX_ATTEMPTS) {
+            const method = String(init.method || 'GET').toUpperCase();
+            if (retryable && ['GET', 'DELETE'].includes(method) && attempt < MAX_ATTEMPTS) {
                 await sleep(300 * 2 ** (attempt - 1));
                 return cfFetch(path, init, attempt + 1);
             }
@@ -67,7 +88,8 @@ async function cfFetch(path: string, init: RequestInit, attempt = 1): Promise<an
     } catch (e: any) {
         if (e instanceof CloudflareError) throw e;
         // Network-level error → retry
-        if (attempt < MAX_ATTEMPTS) {
+        const method = String(init.method || 'GET').toUpperCase();
+        if (['GET', 'DELETE'].includes(method) && attempt < MAX_ATTEMPTS) {
             await sleep(300 * 2 ** (attempt - 1));
             return cfFetch(path, init, attempt + 1);
         }
@@ -85,10 +107,21 @@ export async function createCustomHostname(hostname: string): Promise<CfCustomHo
     });
 }
 
+export async function findCustomHostname(hostname: string): Promise<CfCustomHostname | null> {
+    const result = await cfFetch(`/custom_hostnames?hostname.exact=${encodeURIComponent(hostname)}`, { method: 'GET' });
+    if (!Array.isArray(result)) return null;
+    return result.find((item: CfCustomHostname) => String(item.hostname || '').toLowerCase() === hostname.toLowerCase()) || null;
+}
+
 export async function getCustomHostname(id: string): Promise<CfCustomHostname> {
-    return cfFetch(`/custom_hostnames/${id}`, { method: 'GET' });
+    return cfFetch(`/custom_hostnames/${encodeURIComponent(id)}`, { method: 'GET' });
 }
 
 export async function deleteCustomHostname(id: string): Promise<void> {
-    await cfFetch(`/custom_hostnames/${id}`, { method: 'DELETE' });
+    try {
+        await cfFetch(`/custom_hostnames/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (error: any) {
+        // Make removal safe to retry if Cloudflare already deleted the record.
+        if (error?.status !== 404) throw error;
+    }
 }

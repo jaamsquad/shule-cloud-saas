@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCheck, Clock3, Loader2, MessageCircle, Search, Send, Settings2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, CheckCheck, Clock3, Loader2, MessageCircle, Search, Send, Settings2, ShieldCheck, Plus, UsersRound, UserRoundPlus, GraduationCap, X, } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 
@@ -9,6 +9,7 @@ type Conversation = {
     id: string; phone: string; contactName?: string | null; lastMessage: string;
     lastMessageAt?: string; lastDirection?: "inbound" | "outbound"; unreadCount: number;
     accountProvider?: string | null;
+    isGroup?: boolean; groupName?: string | null; chatJid?: string | null; chatJidAlt?: string | null; participants?: number;
 };
 type ChatMessage = {
     id: string; phone: string; text: string; direction: "inbound" | "outbound";
@@ -25,6 +26,12 @@ const timeLabel = (value?: string) => {
         : date.toLocaleDateString([], { day: "numeric", month: "short" });
 };
 const avatarText = (name?: string | null, phone?: string) => (name || phone || "WA").trim().slice(0, 1).toUpperCase();
+const normalizePhone = (value: string) => {
+    let phone = value.replace(/\D/g, "");
+    if (phone.startsWith("0")) phone = `254${phone.slice(1)}`;
+    else if (/^[17]/.test(phone) && phone.length === 9) phone = `254${phone}`;
+    return phone;
+};
 
 export default function WhatsAppInbox() {
     const qc = useQueryClient();
@@ -32,6 +39,20 @@ export default function WhatsAppInbox() {
     const [mobileChatOpen, setMobileChatOpen] = useState(false);
     const [search, setSearch] = useState("");
     const [draft, setDraft] = useState("");
+    const [showGroups, setShowGroups] = useState(false);
+    const [newMessageOpen, setNewMessageOpen] = useState(false);
+    const [newPhone, setNewPhone] = useState("");
+    const [newName, setNewName] = useState("");
+    const [newDraft, setNewDraft] = useState("");
+    const [saveNewContact, setSaveNewContact] = useState(true);
+    const [saveContactOpen, setSaveContactOpen] = useState(false);
+    const [contactNameDraft, setContactNameDraft] = useState("");
+    const [resultsOpen, setResultsOpen] = useState(false);
+    const [studentSearch, setStudentSearch] = useState("");
+    const [selectedStudent, setSelectedStudent] = useState<any>(null);
+    const [resultYear, setResultYear] = useState("");
+    const [resultTerm, setResultTerm] = useState("");
+    const [resultExamId, setResultExamId] = useState("");
     const endRef = useRef<HTMLDivElement>(null);
 
     const { data: conversations = [], isLoading, isError: conversationsError } = useQuery<Conversation[]>({
@@ -39,11 +60,20 @@ export default function WhatsAppInbox() {
         queryFn: async () => (await api.get("/whatsapp/inbox")).data || [],
         refetchInterval: 4000,
     });
+    const { data: groups = [], isLoading: groupsLoading, isError: groupsError, refetch: refetchGroups } = useQuery<Conversation[]>({
+        queryKey: ["whatsapp_inbox_groups"],
+        queryFn: async () => (await api.get("/whatsapp/inbox/groups")).data || [],
+        enabled: showGroups,
+        staleTime: 30_000,
+    });
     const visibleConversations = useMemo(() => {
         const term = search.trim().toLowerCase();
-        return term ? conversations.filter(c => `${c.contactName || ""} ${c.phone}`.toLowerCase().includes(term)) : conversations;
-    }, [conversations, search]);
-    const current = conversations.find(c => c.phone === selectedPhone);
+        const rows = showGroups ? groups : conversations.filter(c => !c.isGroup);
+        return term ? rows.filter(c => `${c.groupName || ""} ${c.contactName || ""} ${c.phone}`.toLowerCase().includes(term)) : rows;
+    }, [conversations, groups, search, showGroups]);
+    const current = visibleConversations.find(c => c.phone === selectedPhone)
+        || conversations.find(c => c.phone === selectedPhone)
+        || groups.find(c => c.phone === selectedPhone);
     const { data: messages = [], isLoading: loadingMessages, isError: messagesError } = useQuery<ChatMessage[]>({
         queryKey: ["whatsapp_messages", selectedPhone],
         queryFn: async () => (await api.get(`/whatsapp/inbox/${encodeURIComponent(selectedPhone)}/messages`)).data || [],
@@ -55,13 +85,37 @@ export default function WhatsAppInbox() {
         queryFn: async () => (await api.get("/communications/status")).data?.whatsapp,
         staleTime: 30_000,
     });
+    const { data: students = [], isLoading: studentsLoading } = useQuery<any[]>({
+        queryKey: ["whatsapp_result_students", studentSearch],
+        queryFn: async () => (await api.get("/communications/contacts", { params: { type: "students", q: studentSearch } })).data || [],
+        enabled: resultsOpen && studentSearch.trim().length >= 2,
+        staleTime: 15_000,
+    });
+    const { data: resultExamData } = useQuery<any>({
+        queryKey: ["whatsapp_result_exam_options"],
+        queryFn: async () => (await api.get("/messaging/exams", { params: { term: "all" } })).data || {},
+        enabled: resultsOpen,
+        staleTime: 30_000,
+    });
+    const resultExams = useMemo(() => {
+        const rows = Array.isArray(resultExamData?.exams) ? resultExamData.exams : [];
+        return rows.filter((exam: any) => {
+            const year = String(exam.academicYear || exam.year || "");
+            const term = String(exam.term || exam.termName || "");
+            return (!resultYear || year === resultYear) && (!resultTerm || term.toLowerCase() === resultTerm.toLowerCase());
+        });
+    }, [resultExamData, resultYear, resultTerm]);
+    const resultYears = useMemo(() => [...new Set((resultExamData?.exams || []).map((exam: any) => String(exam.academicYear || exam.year || "")).filter(Boolean))].sort().reverse(), [resultExamData]);
+    const resultTerms = useMemo(() => [...new Set((resultExamData?.exams || [])
+        .filter((exam: any) => !resultYear || String(exam.academicYear || exam.year || "") === resultYear)
+        .map((exam: any) => String(exam.term || exam.termName || "")).filter(Boolean))].sort(), [resultExamData, resultYear]);
 
     useEffect(() => {
-        if (selectedPhone && conversations.length && !conversations.some(c => c.phone === selectedPhone)) {
+        if (selectedPhone && !groupsLoading && conversations.length && !conversations.some(c => c.phone === selectedPhone) && !groups.some(c => c.phone === selectedPhone)) {
             setSelectedPhone("");
             setMobileChatOpen(false);
         }
-    }, [conversations, selectedPhone]);
+    }, [conversations, groups, groupsLoading, selectedPhone]);
     useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages.length, selectedPhone]);
 
     const reply = useMutation({
@@ -75,6 +129,54 @@ export default function WhatsAppInbox() {
             ]);
         },
         onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send WhatsApp reply"),
+    });
+
+    const startConversation = useMutation({
+        mutationFn: async () => {
+            const phone = normalizePhone(newPhone);
+            const message = newDraft.trim();
+            if (phone.length < 8 || phone.length > 15) throw new Error("Enter a valid international phone number.");
+            if (!message) throw new Error("Write a message first.");
+            const response = (await api.post("/communications/whatsapp/send", { to: [phone], message })).data;
+            if (response?.pendingApproval) return { phone, pendingApproval: true };
+            if (!response?.sent) throw new Error(response?.results?.find((item: any) => item.error)?.error || "The WhatsApp provider could not send this message.");
+            if (saveNewContact && newName.trim()) await api.post(`/whatsapp/inbox/${encodeURIComponent(phone)}/contact`, { name: newName.trim() });
+            return { phone, pendingApproval: false };
+        },
+        onSuccess: async ({ phone, pendingApproval }) => {
+            if (pendingApproval) toast.success("Message submitted for admin approval.");
+            else {
+                toast.success("WhatsApp message sent.");
+                setSelectedPhone(phone); setMobileChatOpen(true);
+                await Promise.all([qc.invalidateQueries({ queryKey: ["whatsapp_inbox"] }), qc.invalidateQueries({ queryKey: ["whatsapp_messages", phone] })]);
+            }
+            setNewMessageOpen(false); setNewPhone(""); setNewName(""); setNewDraft("");
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || e?.message || "Could not send WhatsApp message"),
+    });
+
+    const saveContact = useMutation({
+        mutationFn: async () => (await api.post(`/whatsapp/inbox/${encodeURIComponent(selectedPhone)}/contact`, { name: contactNameDraft.trim() })).data,
+        onSuccess: async () => {
+            toast.success("Contact saved."); setSaveContactOpen(false); setContactNameDraft("");
+            await qc.invalidateQueries({ queryKey: ["whatsapp_inbox"] });
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not save contact"),
+    });
+
+    const sendResult = useMutation({
+        mutationFn: async () => {
+            if (!current || !selectedStudent || !resultExamId) throw new Error("Choose a student and exam first.");
+            return (await api.post(`/whatsapp/inbox/${encodeURIComponent(current.phone)}/result`, {
+                studentId: selectedStudent.id, examId: resultExamId, year: resultYear, term: resultTerm,
+            })).data;
+        },
+        onSuccess: async (result: any) => {
+            toast.success(`${result.studentName}'s ${result.examTitle} result was sent.`);
+            setResultsOpen(false); setSelectedStudent(null); setStudentSearch(""); setResultExamId("");
+            await Promise.all([qc.invalidateQueries({ queryKey: ["whatsapp_messages", selectedPhone] }), qc.invalidateQueries({ queryKey: ["whatsapp_inbox"] })]);
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send the selected result"),
     });
 
     const filteredTotal = useMemo(() => conversations.reduce((n, c) => n + (c.unreadCount || 0), 0), [conversations]);
@@ -91,7 +193,10 @@ export default function WhatsAppInbox() {
                     <h1 className="text-xl md:text-2xl font-black text-slate-900 flex items-center gap-2"><MessageCircle className="w-6 h-6 text-emerald-600" /> WhatsApp Inbox</h1>
                     <p className="text-xs md:text-sm text-slate-500 mt-1">Read parent messages and reply from your school's selected WhatsApp account.</p>
                 </div>
-                <Link to="/integrations/whatsapp/qr" className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 flex items-center gap-2 hover:bg-slate-50 shrink-0"><Settings2 className="w-4 h-4" /><span className="hidden sm:inline">WhatsApp settings</span></Link>
+                <div className="flex items-center gap-2 shrink-0">
+                    <button onClick={() => setNewMessageOpen(true)} className="h-9 px-3 rounded-xl bg-emerald-600 text-white text-xs font-black flex items-center gap-2 hover:bg-emerald-700"><Plus className="w-4 h-4" /><span className="hidden sm:inline">New message</span></button>
+                    <Link to="/integrations/whatsapp/qr" className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 flex items-center gap-2 hover:bg-slate-50"><Settings2 className="w-4 h-4" /><span className="hidden sm:inline">WhatsApp settings</span></Link>
+                </div>
             </div>
 
             {channelStatus && !channelStatus.configured && <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold shrink-0">Connect this school's WhatsApp account or explicitly select the shared ShuleCloud sender before replying. <Link to="/integrations/whatsapp/qr" className="underline font-black">Connect WhatsApp</Link></div>}
@@ -100,9 +205,12 @@ export default function WhatsAppInbox() {
             <div className="flex-1 min-h-0 rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-sm flex">
                 <aside className={`${mobileChatOpen ? "hidden" : "flex"} lg:flex w-full lg:w-[370px] shrink-0 border-r border-slate-200 flex-col`}>
                     <div className="bg-[#f0f2f5] p-4 border-b border-slate-200 shrink-0">
-                        <div className="flex items-center justify-between mb-3">
-                            <p className="text-sm font-black text-slate-800">Chats</p>
-                            <span className="text-[10px] font-bold text-slate-500">{filteredTotal ? `${filteredTotal} unread` : `${conversations.length} conversations`}</span>
+                        <div className="flex items-center justify-between gap-2 mb-3">
+                            <div className="flex items-center gap-1">
+                                <button onClick={() => setShowGroups(false)} className={`px-2.5 py-1 rounded-lg text-xs font-black ${!showGroups ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Chats</button>
+                                <button onClick={() => { setShowGroups(true); void refetchGroups(); }} className={`px-2.5 py-1 rounded-lg text-xs font-black flex items-center gap-1 ${showGroups ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}><UsersRound className="w-3.5 h-3.5" /> Groups</button>
+                            </div>
+                            <span className="text-[10px] font-bold text-slate-500">{showGroups ? `${groups.length} groups` : filteredTotal ? `${filteredTotal} unread` : `${conversations.filter(c => !c.isGroup).length} conversations`}</span>
                         </div>
                         <div className="relative">
                             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -110,14 +218,16 @@ export default function WhatsAppInbox() {
                         </div>
                     </div>
                     <div className="flex-1 overflow-y-auto">
-                        {isLoading ? <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-emerald-600" /></div>
+                        {showGroups && groupsLoading ? <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-emerald-600" /></div>
+                            : showGroups && groupsError ? <div className="p-6 text-center"><p className="text-xs text-rose-600">Could not load groups from the connected QR account.</p><button onClick={() => void refetchGroups()} className="mt-2 text-xs font-bold text-emerald-700">Try again</button></div>
+                            : isLoading ? <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-emerald-600" /></div>
                             : conversationsError ? <p className="p-6 text-center text-xs text-rose-600">Could not load WhatsApp conversations. Refresh and try again.</p>
-                            : !conversations.length ? <div className="p-8 text-center"><div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3"><MessageCircle className="w-7 h-7" /></div><p className="text-sm font-bold text-slate-700">No conversations yet</p><p className="text-xs text-slate-400 mt-1">Messages received by your connected WhatsApp QR account or Meta API account will appear here.</p></div>
+                            : !visibleConversations.length ? <div className="p-8 text-center"><div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3">{showGroups ? <UsersRound className="w-7 h-7" /> : <MessageCircle className="w-7 h-7" />}</div><p className="text-sm font-bold text-slate-700">{showGroups ? "No groups found" : "No conversations yet"}</p><p className="text-xs text-slate-400 mt-1">{showGroups ? "Connect this school's QR account to list the groups it has joined." : "Messages received by your connected WhatsApp account appear here."}</p></div>
                                 : visibleConversations.length === 0 ? <p className="p-6 text-center text-xs text-slate-400">No chats match your search.</p>
                                 : visibleConversations.map(c => <button key={c.phone} onClick={() => { setSelectedPhone(c.phone); setMobileChatOpen(true); }} className={`w-full text-left px-4 py-3 flex items-center gap-3 border-b border-slate-100 hover:bg-slate-50 ${selectedPhone === c.phone ? "bg-[#f0f2f5]" : "bg-white"}`}>
-                                    <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-lg shrink-0">{avatarText(c.contactName, c.phone)}</div>
+                                    <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-lg shrink-0">{c.isGroup ? <UsersRound className="w-5 h-5" /> : avatarText(c.contactName, c.phone)}</div>
                                     <div className="min-w-0 flex-1">
-                                        <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-slate-800 truncate">{c.contactName || `+${c.phone}`}</p><span className="text-[10px] text-slate-400 shrink-0">{timeLabel(c.lastMessageAt)}</span></div>
+                                        <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-slate-800 truncate">{c.groupName || c.contactName || `+${c.phone}`}</p><span className="text-[10px] text-slate-400 shrink-0">{timeLabel(c.lastMessageAt)}</span></div>
                                         <div className="flex items-center justify-between gap-2 mt-1"><p className="text-xs text-slate-500 truncate">{c.lastDirection === "outbound" ? "You: " : ""}{c.lastMessage}</p>{c.unreadCount > 0 && <span className="min-w-5 h-5 px-1 rounded-full bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center">{c.unreadCount}</span>}</div>
                                     </div>
                                 </button>)}
@@ -126,11 +236,13 @@ export default function WhatsAppInbox() {
 
                 <section className={`${mobileChatOpen ? "flex" : "hidden"} lg:flex flex-1 min-w-0 flex-col bg-[#efeae2]`}>
                     {current ? <>
-                        <header className="h-[68px] px-3 md:px-5 bg-[#f0f2f5] border-b border-slate-200 flex items-center gap-3 shrink-0">
+                        <header className="min-h-[68px] px-3 md:px-5 py-2 bg-[#f0f2f5] border-b border-slate-200 flex items-center gap-3 shrink-0">
                             <button onClick={() => setMobileChatOpen(false)} className="lg:hidden w-9 h-9 rounded-full hover:bg-slate-200 flex items-center justify-center text-slate-600"><ArrowLeft className="w-5 h-5" /></button>
-                            <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black shrink-0">{avatarText(current.contactName, current.phone)}</div>
-                            <div className="min-w-0"><p className="text-sm font-black text-slate-800 truncate">{current.contactName || `+${current.phone}`}</p><p className="text-[11px] text-slate-500">+{current.phone}</p></div>
-                            <div className="ml-auto flex items-center gap-1.5 text-[10px] font-bold text-slate-500"><ShieldCheck className="w-4 h-4 text-emerald-600" /><span className="hidden sm:inline">{current.accountProvider === "platform_api" || current.accountProvider === "platform_qr" ? "Shared admin sender" : "School WhatsApp"}</span></div>
+                            <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black shrink-0">{current.isGroup ? <UsersRound className="w-5 h-5" /> : avatarText(current.contactName, current.phone)}</div>
+                            <div className="min-w-0"><p className="text-sm font-black text-slate-800 truncate">{current.groupName || current.contactName || `+${current.phone}`}</p><p className="text-[11px] text-slate-500">{current.isGroup ? `${current.participants || "Group"} participants` : `+${current.phone}`}</p></div>
+                            {!current.isGroup && !current.contactName && <button onClick={() => { setContactNameDraft(""); setSaveContactOpen(true); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><UserRoundPlus className="w-3.5 h-3.5" /><span className="hidden sm:inline">Save contact</span></button>}
+                            {!current.isGroup && <button onClick={() => { setResultsOpen(true); setSelectedStudent(null); setStudentSearch(""); setResultYear(""); setResultTerm(""); setResultExamId(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><GraduationCap className="w-3.5 h-3.5" /><span className="hidden sm:inline">Send result</span></button>}
+                            <div className="ml-auto hidden md:flex items-center gap-1.5 text-[10px] font-bold text-slate-500"><ShieldCheck className="w-4 h-4 text-emerald-600" /><span>{current.accountProvider === "platform_api" || current.accountProvider === "platform_qr" ? "Shared admin sender" : "School WhatsApp"}</span></div>
                         </header>
                         <div className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 space-y-2">
                             {loadingMessages && !messages.length && <div className="h-full flex items-center justify-center"><Loader2 className="w-6 h-6 animate-spin text-emerald-600" /></div>}
@@ -155,6 +267,41 @@ export default function WhatsAppInbox() {
                     </> : <div className="hidden lg:flex flex-1 items-center justify-center text-center bg-[#f0f2f5]"><div className="max-w-sm px-8"><div className="w-20 h-20 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-4"><MessageCircle className="w-10 h-10 text-emerald-600" /></div><h2 className="text-lg font-light text-slate-700">WhatsApp Web for your school</h2><p className="text-xs text-slate-500 mt-2">Select a conversation to read messages and reply. Incoming messages from your connected QR account or Meta API account appear here.</p></div></div>}
                 </section>
             </div>
+
+            {newMessageOpen && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setNewMessageOpen(false); }}>
+                <form onSubmit={e => { e.preventDefault(); startConversation.mutate(); }} className="w-full max-w-lg rounded-2xl bg-white shadow-2xl p-5 sm:p-6 space-y-4">
+                    <div className="flex items-center justify-between"><div><h2 className="text-lg font-black text-slate-900">New WhatsApp message</h2><p className="text-xs text-slate-500 mt-1">Start a chat using the connected school WhatsApp sender.</p></div><button type="button" onClick={() => setNewMessageOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
+                    <label className="block text-xs font-bold text-slate-600">Phone number<input value={newPhone} onChange={e => setNewPhone(e.target.value)} placeholder="Eg 254712345678" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" autoFocus /></label>
+                    <label className="block text-xs font-bold text-slate-600">Contact name (optional)<input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Save a name for this contact" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
+                    <label className="block text-xs font-bold text-slate-600">Message<textarea value={newDraft} onChange={e => setNewDraft(e.target.value.slice(0, 4096))} rows={4} placeholder="Write your message" className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-normal focus:outline-none focus:border-emerald-500 resize-y" /></label>
+                    {!!newName.trim() && <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={saveNewContact} onChange={e => setSaveNewContact(e.target.checked)} className="accent-emerald-600" />Save this number as a contact</label>}
+                    <button type="submit" disabled={startConversation.isPending || !newPhone.trim() || !newDraft.trim()} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50">{startConversation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}Send message</button>
+                </form>
+            </div>}
+
+            {saveContactOpen && current && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setSaveContactOpen(false); }}>
+                <form onSubmit={e => { e.preventDefault(); saveContact.mutate(); }} className="w-full max-w-sm rounded-2xl bg-white shadow-2xl p-5 space-y-4">
+                    <div className="flex items-center justify-between"><h2 className="text-lg font-black text-slate-900">Save contact</h2><button type="button" onClick={() => setSaveContactOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
+                    <p className="text-xs text-slate-500">+{current.phone}</p>
+                    <input value={contactNameDraft} onChange={e => setContactNameDraft(e.target.value)} placeholder="Contact name" className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-emerald-500" autoFocus />
+                    <button type="submit" disabled={saveContact.isPending || !contactNameDraft.trim()} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm disabled:opacity-50">{saveContact.isPending ? "Saving…" : "Save contact"}</button>
+                </form>
+            </div>}
+
+            {resultsOpen && current && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setResultsOpen(false); }}>
+                <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl p-5 sm:p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-black text-slate-900">Send student result</h2><p className="text-xs text-slate-500 mt-1">To {current.contactName || `+${current.phone}`}</p></div><button onClick={() => setResultsOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
+                    <label className="block text-xs font-bold text-slate-600">Search student<input value={studentSearch} onChange={e => { setStudentSearch(e.target.value); setSelectedStudent(null); }} placeholder="Type a student name" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
+                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches.</p>}</div>}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="block text-xs font-bold text-slate-600">Academic year<select value={resultYear} onChange={e => { setResultYear(e.target.value); setResultTerm(""); setResultExamId(""); }} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">All years</option>{resultYears.map((year: any) => <option key={year} value={year}>{year}</option>)}</select></label>
+                        <label className="block text-xs font-bold text-slate-600">Term<select value={resultTerm} onChange={e => { setResultTerm(e.target.value); setResultExamId(""); }} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">All terms</option>{resultTerms.map((term: any) => <option key={term} value={term}>{term}</option>)}</select></label>
+                    </div>
+                    <label className="block text-xs font-bold text-slate-600">Exam<select value={resultExamId} onChange={e => setResultExamId(e.target.value)} className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal"><option value="">Select an exam</option>{resultExams.map((exam: any) => <option key={String(exam._id)} value={String(exam._id)}>{exam.title || exam.name || "Exam"} · {exam.term || exam.termName || "Term"} {exam.academicYear || exam.year || ""}</option>)}</select></label>
+                    <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Only published results can be sent. Student results are sent in one-to-one chats.</p>
+                    <button onClick={() => sendResult.mutate()} disabled={!selectedStudent || !resultExamId || sendResult.isPending} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50">{sendResult.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}Send result in this chat</button>
+                </div>
+            </div>}
         </div>
     );
 }
