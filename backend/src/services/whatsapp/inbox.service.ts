@@ -5,6 +5,8 @@ export type WhatsAppDirection = 'inbound' | 'outbound';
 export interface WhatsAppMessageInput {
     messageId?: string;
     phone: string;
+    /** Original WhatsApp JID. Keep @lid addresses intact so QR replies can target them. */
+    chatJid?: string | null;
     text: string;
     direction: WhatsAppDirection;
     status?: string;
@@ -18,7 +20,9 @@ export interface WhatsAppMessageInput {
 }
 
 export const normalizeWhatsAppPhone = (raw: string): string => {
-    let phone = String(raw || '').split('@')[0].replace(/\D/g, '');
+    // LIDs and device JIDs can contain a device suffix (user:device@server).
+    // It is part of the address, not part of the contact number.
+    let phone = String(raw || '').split('@')[0].split(':')[0].replace(/\D/g, '');
     if (phone.startsWith('00')) phone = phone.slice(2);
     else if (phone.startsWith('0')) phone = `254${phone.slice(1)}`;
     else if (phone.length === 9 && /^[71]/.test(phone)) phone = `254${phone}`;
@@ -59,6 +63,7 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
         messageId,
         conversationId: phone,
         phone,
+        chatJid: input.chatJid || null,
         text: String(input.text || ''),
         direction: input.direction,
         status: input.status || (input.direction === 'inbound' ? 'received' : 'sent'),
@@ -83,6 +88,7 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
     const update: any = {
         $set: {
             phone,
+            ...(input.chatJid ? { chatJid: input.chatJid } : {}),
             lastMessage: message.text,
             lastMessageAt: timestamp,
             lastDirection: input.direction,

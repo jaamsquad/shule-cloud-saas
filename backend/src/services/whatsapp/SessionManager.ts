@@ -241,6 +241,7 @@ class WhatsAppSessionManager extends EventEmitter {
                 for (const msg of m.messages || []) {
                     const fromMe = msg?.key?.fromMe;
                     const remoteJid: string = msg?.key?.remoteJid || '';
+                    const remoteJidAlt: string = msg?.key?.remoteJidAlt || '';
                     if (!remoteJid || remoteJid.endsWith('@g.us')) continue;
                     const content = msg?.message || {};
                     const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || '';
@@ -259,7 +260,13 @@ class WhatsAppSessionManager extends EventEmitter {
                     this.emitTo(schoolId, fromMe ? 'message_sent' : 'message_received', { id: msg?.key?.id, from: remoteJid, text });
                     const inboxMessage = {
                         messageId: msg?.key?.id,
-                        phone: remoteJid,
+                        // Use WhatsApp's phone-number alias for display and lookup
+                        // when it provides one, while retaining remoteJid for replies.
+                        phone: /@s\.whatsapp\.net$/i.test(remoteJidAlt) ? remoteJidAlt : remoteJid,
+                        // WhatsApp now addresses some contacts with anonymous LIDs.
+                        // Persist the exact JID; stripping it to digits and rebuilding
+                        // an @s.whatsapp.net JID makes those replies fail as bad-request.
+                        chatJid: remoteJid,
                         text: text || `[${messageType} message]`,
                         direction: fromMe ? 'outbound' : 'inbound',
                         status: fromMe ? 'sent' : 'received',
@@ -436,11 +443,14 @@ class WhatsAppSessionManager extends EventEmitter {
                 ? 'The owner WhatsApp session is not live. Open Owner → WhatsApp settings, reconnect the account, then try again.'
                 : 'WhatsApp is not connected. Open Communications → WhatsApp Integration and scan the QR code.');
         }
-        const jid = toPhone.includes('@') ? toPhone : `${toPhone.replace(/[^\d]/g, '')}@s.whatsapp.net`;
+        const address = String(toPhone || '').trim();
+        const jid = /^(?:\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/i.test(address)
+            ? address
+            : `${address.replace(/[^\d]/g, '')}@s.whatsapp.net`;
         const sent = await s.sock.sendMessage(jid, { text });
         this.emitTo(schoolId, 'message_sent', { to: jid, text });
         recordWhatsAppMessage(s.db, {
-            messageId: sent?.key?.id, phone: jid, text, direction: 'outbound', status: 'sent',
+            messageId: sent?.key?.id, phone: jid, chatJid: jid, text, direction: 'outbound', status: 'sent',
             accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr', accountId: schoolId,
         }).catch(() => {});
         return { id: sent?.key?.id };

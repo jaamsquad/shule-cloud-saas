@@ -218,9 +218,9 @@ export const sendEmail = async (
 // platform admin's shared Meta/QR account. Automatic mode stays school-owned.
 export const sendWhatsApp = async (
     db: Db,
-    { to, message, schoolId, createdBy, audience, preferredProvider, preferredAccountId }: {
+    { to, message, schoolId, createdBy, audience, preferredProvider, preferredAccountId, preferredRecipientAddress }: {
         to: string[]; message: string; schoolId?: string; createdBy?: string; audience?: string;
-        preferredProvider?: string; preferredAccountId?: string;
+        preferredProvider?: string; preferredAccountId?: string; preferredRecipientAddress?: string;
     },
 ): Promise<SendResult[]> => {
     const s = await getCommSettings(db);
@@ -288,7 +288,10 @@ export const sendWhatsApp = async (
         for (const r of recipients) {
             try {
                 const { whatsAppManager } = await import('./whatsapp/SessionManager');
-                const sent = await whatsAppManager.sendText(sender.sessionId, r, message);
+                const chatJid = recipients.length === 1 && /^(?:\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/i.test(String(preferredRecipientAddress || '').trim())
+                    ? String(preferredRecipientAddress).trim()
+                    : r;
+                const sent = await whatsAppManager.sendText(sender.sessionId, chatJid, message);
                 log({ to: r, status: 'sent', messageId: sent.id }, sender.provider);
             } catch (e: any) {
                 log({ to: r, status: 'failed', error: e.message }, sender.provider);

@@ -425,6 +425,12 @@ router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, r
         if (text.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters' });
         const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
         if (!conversation) return res.status(404).json({ message: 'WhatsApp conversation was not found for this school' });
+        // Older inbox rows predate chatJid storage. Recover the most recent
+        // original WhatsApp address from the message history where available.
+        const latestAddress = conversation.chatJid ? null : await db.collection<any>('whatsapp_messages').findOne(
+            { conversationId: phone, chatJid: { $type: 'string', $ne: '' } },
+            { sort: { timestamp: -1 }, projection: { chatJid: 1 } },
+        );
         const actor = req.tenantContext?.user;
         const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
             to: [phone], message: text, schoolId,
@@ -432,6 +438,9 @@ router.post('/whatsapp/inbox/:phone/reply', rateLimit(30, 60_000), async (req, r
             audience: 'whatsapp_inbox_reply',
             preferredProvider: conversation.accountProvider || undefined,
             preferredAccountId: conversation.accountId || conversation.accountPhoneId || undefined,
+            // Keep the inbound JID for QR replies. Newer WhatsApp sessions may
+            // identify a chat with an @lid address that cannot be rebuilt from digits.
+            preferredRecipientAddress: conversation.chatJid || latestAddress?.chatJid || undefined,
         });
         const sent = results.filter(result => result.status === 'sent').length;
         const failed = results.filter(result => result.status !== 'sent').length;
