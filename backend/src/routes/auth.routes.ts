@@ -29,6 +29,43 @@ const router = Router();
 // User / Tenant records always live in the meta database.
 const getInstDb = (req: Request): Db => (req as any).tenantDb || getMetaDb();
 
+// Portal access can be revoked by a school admin at any time. Check the stored
+// account flag on every authenticated request so existing JWTs lose access too.
+router.use(async (req, res, next) => {
+    const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    if (!token) return next();
+    try {
+        let claims: any = null;
+        for (const secret of [process.env.JWT_SECRET || 'secret', process.env.JWT_SECRET || 'shulecloud_student_secret_2024']) {
+            try { claims = jwt.verify(token, secret); break; } catch { /* try the portal secret */ }
+        }
+        if (!claims) return next(); // the route's own auth handler returns the usual token error
+        const db = getInstDb(req);
+        const oid = (value: any) => { try { return new ObjectId(String(value)); } catch { return null; } };
+        if (claims.role === 'student' && claims.studentId) {
+            const student = await db.collection('students').findOne({ _id: oid(claims.studentId) });
+            if (student?.portalLoginEnabled === false) return res.status(403).json({ message: 'Student portal access is currently restricted by the school.' });
+        } else if (claims.role === 'parent') {
+            if (claims.parentId) {
+                const parent = await db.collection('parents').findOne({ _id: oid(claims.parentId) });
+                if (parent?.portalLoginEnabled === false || parent?.loginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
+            } else if (claims.studentId) {
+                const student = await db.collection('students').findOne({ _id: oid(claims.studentId) });
+                if (student?.parentPortalLoginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
+            }
+        } else if (claims.staffId) {
+            const staff = await db.collection('staff').findOne({ _id: oid(claims.staffId) });
+            if (staff?.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
+        } else if (claims.email) {
+            const staff = await db.collection('staff').findOne({ email: claims.email });
+            if (staff?.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
+        }
+        next();
+    } catch (e) {
+        next(e);
+    }
+});
+
 router.post('/login', login);
 
 // ─── Forgot / Reset password ──────────────────────────────────────────────────
@@ -126,6 +163,7 @@ router.post('/student-login', async (req, res) => {
         if (!student || student.portalPassword !== password) {
             return res.status(401).json({ message: 'Invalid username or password' });
         }
+        if (student.portalLoginEnabled === false) return res.status(403).json({ message: 'Student portal access is currently restricted by the school.' });
 
         const secret = process.env.JWT_SECRET || 'shulecloud_student_secret_2024';
         const token = jwt.sign(
@@ -385,6 +423,8 @@ router.post('/smart-login', async (req, res) => {
             if (user) {
                 const passwordMatch = await require('bcrypt').compare(password, user.passwordHash).catch(() => false);
                 if (!passwordMatch) return res.status(401).json({ message: 'Invalid credentials.' });
+                const linkedStaff = await tenantInstDb.collection('staff').findOne({ email: user.email }).catch(() => null);
+                if (linkedStaff?.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
 
                 const effectiveTenantId = resolvedTenantId || user.tenantId?.toString() || null;
                 const { payload, subject } = await userLoginPayload(user, username, { tenantId: effectiveTenantId, tenantSubdomain: resolvedTenantSubdomain, tenantDb: tenantInstDb });
@@ -398,6 +438,7 @@ router.post('/smart-login', async (req, res) => {
         // the login simply fails — we do NOT search other schools' databases.
         const staffMatch = await tenantInstDb.collection('staff').findOne({ portalUsername: username });
         if (staffMatch && staffMatch.portalPassword === password) {
+            if (staffMatch.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
             const { payload, subject } = staffLoginPayload(staffMatch, username, { tenantId: resolvedTenantId, tenantSubdomain: resolvedTenantSubdomain });
             return finishSchoolLogin(req, res, payload, subject);
         }
@@ -405,6 +446,7 @@ router.post('/smart-login', async (req, res) => {
         // ── 3. Try Student Portal login (in institution's own database) ──
         const studentMatch = await tenantInstDb.collection('students').findOne({ portalUsername: username });
         if (studentMatch && studentMatch.portalPassword === password) {
+            if (studentMatch.portalLoginEnabled === false) return res.status(403).json({ message: 'Student portal access is currently restricted by the school.' });
             const name = studentMatch.studentName || `${studentMatch.firstName || ''} ${studentMatch.lastName || ''}`.trim();
             const token = jwt.sign({ studentId: studentMatch._id.toString(), username, role: 'student', name, tenantId: resolvedTenantId, tenantSubdomain: resolvedTenantSubdomain }, secret, { expiresIn: '7d' });
             return res.json({
@@ -425,6 +467,7 @@ router.post('/smart-login', async (req, res) => {
             ]
         });
         if (parentMatch) {
+            if (parentMatch.parentPortalLoginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
             const storedPass = parentMatch.parentPortalPassword;
             const defaultPass = `parent@${(parentMatch.parentPhone || parentMatch.phone || '0000').slice(-4)}`;
             if (password === (storedPass || defaultPass)) {
@@ -551,6 +594,7 @@ router.post('/staff-login', async (req, res) => {
 
         const staff = await db.collection('staff').findOne({ portalUsername: username });
         if (!staff || staff.portalPassword !== password) return res.status(401).json({ message: 'Invalid username or password' });
+        if (staff.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
 
         // Strict portal assignment: staff assigned to the admin portal only may not use the staff portal.
         if ((staff.portalAccess || 'both').toLowerCase() === 'admin') {
@@ -707,6 +751,9 @@ router.post('/parent-login', async (req, res) => {
             $or: [{ loginUsername: loginId }, { primaryPhone: loginId }, { secondaryPhone: loginId }, { whatsappNumber: loginId }, { email: loginId }],
         }).catch(() => null);
         if (parentRec) {
+            if (parentRec.portalLoginEnabled === false || parentRec.loginEnabled === false) {
+                return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
+            }
             const blocked = ['Inactive', 'Suspended', 'Blacklisted', 'Archived'];
             if (parentRec.status && blocked.includes(parentRec.status)) {
                 return res.status(403).json({ message: `Your account is ${String(parentRec.status).toLowerCase()}. Please contact the school.` });
@@ -745,6 +792,7 @@ router.post('/parent-login', async (req, res) => {
             $or: [{ parentPortalUsername: loginId }, { parentPhone: loginId }, { phone: loginId }]
         });
         if (!student) return res.status(401).json({ message: 'Invalid username or password' });
+        if (student.parentPortalLoginEnabled === false) return res.status(403).json({ message: 'Parent portal access is currently restricted by the school.' });
 
         const storedPass = student.parentPortalPassword;
         const defaultPass = `parent@${(student.parentPhone || student.phone || '0000').slice(-4)}`;
@@ -1089,7 +1137,7 @@ const staffFromReq = async (req: Request, db: Db) => {
         const decoded: any = jwt.verify((req.headers.authorization || '').split(' ')[1], process.env.JWT_SECRET || 'secret');
         if (!decoded?.staffId) return null;
         const staff = await db.collection('staff').findOne({ _id: new ObjectId(decoded.staffId) });
-        return staff ? { id: String(staff._id), name: staff.employeeName || staff.name || decoded.name || 'Staff', staff } : null;
+        return staff && staff.portalLoginEnabled !== false ? { id: String(staff._id), name: staff.employeeName || staff.name || decoded.name || 'Staff', staff } : null;
     } catch { return null; }
 };
 

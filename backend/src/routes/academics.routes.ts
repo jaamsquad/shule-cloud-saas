@@ -1608,10 +1608,10 @@ router.get('/hostel/stats', async (req, res) => {
 
 // ─── Portal Credentials ───────────────────────────────────────────────────────
 
-router.patch('/students/:id/portal-credentials', async (req, res) => {
+router.patch('/students/:id/portal-credentials', enforceCrud('students', 'update'), async (req, res) => {
     try {
         const db = getRequestDb(req);
-        const { portalUsername, portalPassword, credentialsGenerated } = req.body;
+        const { portalUsername, portalPassword, credentialsGenerated, portalLoginEnabled } = req.body;
         if (portalUsername) {
             const selfId = new ObjectId(req.params.id);
             const [staffConflict, studentConflict, parentConflict] = await Promise.all([
@@ -1627,15 +1627,16 @@ router.patch('/students/:id/portal-credentials', async (req, res) => {
         if (portalUsername) update.portalUsername = portalUsername;
         if (portalPassword) update.portalPassword = portalPassword;
         if (credentialsGenerated !== undefined) update.credentialsGenerated = credentialsGenerated;
+        if (typeof portalLoginEnabled === 'boolean') update.portalLoginEnabled = portalLoginEnabled;
         await db.collection('students').updateOne({ _id: new ObjectId(req.params.id) }, { $set: update });
         res.json({ message: 'Student portal credentials updated' });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 
-router.patch('/staff/:id/portal-credentials', async (req, res) => {
+router.patch('/staff/:id/portal-credentials', enforceCrud('employees', 'update'), async (req, res) => {
     try {
         const db = getRequestDb(req);
-        const { portalUsername, portalPassword, credentialsGenerated } = req.body;
+        const { portalUsername, portalPassword, credentialsGenerated, portalLoginEnabled } = req.body;
         if (portalUsername) {
             const selfId = new ObjectId(req.params.id);
             const [studentConflict, staffConflict, parentConflict] = await Promise.all([
@@ -1651,15 +1652,16 @@ router.patch('/staff/:id/portal-credentials', async (req, res) => {
         if (portalUsername) update.portalUsername = portalUsername;
         if (portalPassword) update.portalPassword = portalPassword;
         if (credentialsGenerated !== undefined) update.credentialsGenerated = credentialsGenerated;
+        if (typeof portalLoginEnabled === 'boolean') update.portalLoginEnabled = portalLoginEnabled;
         await db.collection('staff').updateOne({ _id: new ObjectId(req.params.id) }, { $set: update });
         res.json({ message: 'Staff portal credentials updated' });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 
-router.patch('/students/:id/parent-credentials', async (req, res) => {
+router.patch('/students/:id/parent-credentials', enforceCrud('students', 'update'), async (req, res) => {
     try {
         const db = getRequestDb(req);
-        const { parentPortalUsername, parentPortalPassword, parentCredentialsGenerated } = req.body;
+        const { parentPortalUsername, parentPortalPassword, parentCredentialsGenerated, parentPortalLoginEnabled } = req.body;
         if (parentPortalUsername) {
             const selfId = new ObjectId(req.params.id);
             const [staffConflict, studentConflict, parentConflict] = await Promise.all([
@@ -1675,7 +1677,26 @@ router.patch('/students/:id/parent-credentials', async (req, res) => {
         if (parentPortalUsername) update.parentPortalUsername = parentPortalUsername;
         if (parentPortalPassword) update.parentPortalPassword = parentPortalPassword;
         if (parentCredentialsGenerated !== undefined) update.parentCredentialsGenerated = parentCredentialsGenerated;
-        await db.collection('students').updateOne({ _id: new ObjectId(req.params.id) }, { $set: update });
+        if (typeof parentPortalLoginEnabled === 'boolean') update.parentPortalLoginEnabled = parentPortalLoginEnabled;
+        const studentId = new ObjectId(req.params.id);
+        const currentStudent = await db.collection('students').findOne({ _id: studentId });
+        await db.collection('students').updateOne({ _id: studentId }, { $set: update });
+        if (typeof parentPortalLoginEnabled === 'boolean' && currentStudent) {
+            const identities = [currentStudent.parentPortalUsername, currentStudent.parentPhone, currentStudent.fatherPhone, currentStudent.motherPhone]
+                .filter((v: any) => typeof v === 'string' && v.trim())
+                .map((v: string) => v.trim());
+            const studentIds = [String(studentId), studentId];
+            const siblingMatch: any = identities.length ? { $or: [
+                { parentPortalUsername: { $in: identities } }, { parentPhone: { $in: identities } },
+                { fatherPhone: { $in: identities } }, { motherPhone: { $in: identities } },
+            ] } : { _id: studentId };
+            await db.collection('students').updateMany(siblingMatch, { $set: { parentPortalLoginEnabled, updatedAt: new Date() } });
+            const parentMatch: any = { $or: [
+                { 'linkedStudents.studentId': { $in: studentIds } },
+                ...(identities.length ? [{ loginUsername: { $in: identities } }, { primaryPhone: { $in: identities } }, { secondaryPhone: { $in: identities } }, { whatsappNumber: { $in: identities } }, { email: { $in: identities } }] : []),
+            ] };
+            await db.collection('parents').updateMany(parentMatch, { $set: { portalLoginEnabled: parentPortalLoginEnabled, loginEnabled: parentPortalLoginEnabled, updatedAt: new Date() } });
+        }
         res.json({ message: 'Parent portal credentials updated' });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
 });

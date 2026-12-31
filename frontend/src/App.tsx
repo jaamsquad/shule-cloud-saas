@@ -187,7 +187,7 @@ import ParentMessaging from "./pages/tenant/modules/communications/ParentMessagi
 import ChannelComposer from "./pages/tenant/modules/communications/ChannelComposer";
 import Meetings from "./pages/tenant/modules/communications/Meetings";
 import MessageTemplates from "./pages/tenant/modules/communications/MessageTemplates";
-import WhatsAppIntegration from "./pages/tenant/modules/communications/WhatsAppIntegration";
+import WhatsAppQrConnection from "./pages/tenant/modules/integrations/WhatsAppQrConnection";
 import WhatsAppInbox from "./pages/tenant/modules/communications/WhatsAppInbox";
 import ReportNotificationSettings from "./pages/tenant/modules/communications/ReportNotificationSettings";
 import CommunicationPreferences from "./pages/tenant/modules/communications/CommunicationPreferences";
@@ -871,11 +871,12 @@ const App = () => {
               <Route path="/communications/notifications" element={<ReportNotificationSettings />} />
               <Route path="/communications/preferences" element={<CommunicationPreferences />} />
               <Route path="/communications/settings" element={<Navigate to="/integrations" replace />} />
-              <Route path="/communications/whatsapp-integration" element={<WhatsAppIntegration />} />
+              <Route path="/communications/whatsapp-integration" element={<Navigate to="/integrations/whatsapp/qr" replace />} />
 
               {/* Integrations */}
               <Route path="/integrations" element={<IntegrationsPage />} />
               <Route path="/integrations/mpesa-accounts" element={<MpesaAccounts />} />
+              <Route path="/integrations/whatsapp/qr" element={<WhatsAppQrConnection />} />
               <Route path="/integrations/:key" element={<IntegrationDetail />} />
 
               {/* Roles & Permissions */}

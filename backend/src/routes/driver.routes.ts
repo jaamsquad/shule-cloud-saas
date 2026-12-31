@@ -31,7 +31,7 @@ const driverFromReq = async (req: Request) => {
         const decoded: any = jwt.verify(token, SECRET);
         if (!decoded?.staffId) return null;
         const staff = await db(req).collection('staff').findOne({ _id: new ObjectId(String(decoded.staffId)) });
-        if (!staff) return null;
+        if (!staff || staff.portalLoginEnabled === false) return null;
         return { id: String(staff._id), name: staff.employeeName || staff.name || decoded.name || 'Driver', staff };
     } catch {
         return null;

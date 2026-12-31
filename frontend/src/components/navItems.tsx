@@ -417,7 +417,6 @@ export const navItems: NavItem[] = [
       { label: "Email Broadcast", path: "/communications/email" },
       { label: "WhatsApp Broadcast", path: "/communications/whatsapp" },
       { label: "WhatsApp Inbox", path: "/communications/whatsapp-inbox" },
-      { label: "WhatsApp Integration", path: "/communications/whatsapp-integration" },
       // { label: "Report Notifications", path: "/communications/notifications" },
       // { label: "Communication Settings", path: "/communications/preferences" },
       // { label: "Gateway Settings", path: "/integrations" },
@@ -450,6 +449,7 @@ export const navItems: NavItem[] = [
   { label: "Settings", icon: Building2, moduleKey: "settings", children: [
       // Owner-gated via plan modules; Roles is always available (no planModule).
       { label: "Integrations", path: "/integrations", planModule: "integrations" },
+      { label: "WhatsApp QR Connection", path: "/integrations/whatsapp/qr", planModule: "integrations" },
       // { label: "Custom Domain & Branding", path: "/settings/domains", planModule: "custom_domain" },
       { label: "Roles & Permissions", path: "/roles" },
   ] },

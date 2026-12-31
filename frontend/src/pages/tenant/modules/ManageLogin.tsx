@@ -1,4 +1,4 @@
-import { Home, Save, Mail, ChevronDown, Search, Eye, EyeOff, Lock, User as UserIcon, Loader2, RefreshCcw, Key, AlertTriangle } from "lucide-react";
+import { Home, Save, Mail, ChevronDown, Search, Eye, EyeOff, Lock, User as UserIcon, Loader2, RefreshCcw, Key, AlertTriangle, ShieldCheck, ShieldOff } from "lucide-react";
 import { useState, useEffect } from "react";
 import UsernameInput from "@/components/UsernameInput";
 import { useItems } from "@/hooks/useItems";
@@ -72,6 +72,16 @@ export default function ManageLogin() {
             toast.success("Password reset successfully!");
         },
         onError: () => toast.error("Failed to reset password"),
+    });
+
+    const accessMutation = useMutation({
+        mutationFn: async ({ student, enabled }: { student: any; enabled: boolean }) =>
+            api.patch(`/students/${student._id}/portal-credentials`, { portalLoginEnabled: enabled }),
+        onSuccess: (_result, { enabled }) => {
+            queryClient.invalidateQueries({ queryKey: ["students"] });
+            toast.success(enabled ? "Student portal login restored" : "Student portal login restricted");
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not update student login access"),
     });
 
     // Bulk generate for all students without credentials
@@ -212,14 +222,25 @@ export default function ManageLogin() {
                                                     )}
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
-                                                    {hasCredentials ? (
+                                                    {s.portalLoginEnabled === false ? (
+                                                        <span className="px-2 py-0.5 bg-rose-50 text-rose-600 rounded-full text-[8px] font-black uppercase tracking-wider">Restricted</span>
+                                                    ) : hasCredentials ? (
                                                         <span className="px-2 py-0.5 bg-green-50 text-green-600 rounded-full text-[8px] font-black uppercase tracking-wider">Active</span>
                                                     ) : (
                                                         <span className="px-2 py-0.5 bg-amber-50 text-amber-500 rounded-full text-[8px] font-black uppercase tracking-wider">Pending</span>
                                                     )}
                                                 </td>
                                                 <td className="px-4 py-3">
-                                                    <div className="flex items-center justify-center gap-1.5 opacity-40 group-hover:opacity-100 transition-opacity">
+                                                    <div className="flex items-center justify-center gap-1.5 opacity-100 md:opacity-40 md:group-hover:opacity-100 transition-opacity">
+                                                        <button
+                                                            onClick={() => accessMutation.mutate({ student: s, enabled: s.portalLoginEnabled === false })}
+                                                            disabled={accessMutation.isPending}
+                                                            className={`h-7 px-2.5 rounded-lg text-[8px] font-black uppercase tracking-wider flex items-center gap-1 border transition-all ${s.portalLoginEnabled === false ? "bg-emerald-50 text-emerald-700 border-emerald-100 hover:bg-emerald-100" : "bg-rose-50 text-rose-700 border-rose-100 hover:bg-rose-100"}`}
+                                                            title={s.portalLoginEnabled === false ? "Restore student portal login" : "Restrict student portal login"}
+                                                        >
+                                                            {s.portalLoginEnabled === false ? <ShieldCheck className="w-3 h-3" /> : <ShieldOff className="w-3 h-3" />}
+                                                            {s.portalLoginEnabled === false ? "Allow login" : "Restrict"}
+                                                        </button>
                                                         {!hasCredentials ? (
                                                             <button 
                                                                 onClick={() => generateMutation.mutate(s)}

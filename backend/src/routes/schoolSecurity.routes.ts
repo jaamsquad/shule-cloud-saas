@@ -98,11 +98,14 @@ router.post('/google/login', async (req, res) => {
 
         const user = app === 'teacher' ? null : await getMetaDb().collection('User').findOne({ googleSub: g.sub, tenantId: { $in: [tenantId, oid(tenantId)] } as any });
         if (user) {
+            const linkedStaff = await db.collection('staff').findOne({ email: user.email }).catch(() => null);
+            if (linkedStaff?.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
             const { payload } = await userLoginPayload(user, user.email, { ...ctx, tenantDb: db });
             return res.json({ ...payload, via: 'google' });
         }
         const staff: any = await db.collection('staff').findOne({ googleSub: g.sub });
         if (staff) {
+            if (staff.portalLoginEnabled === false) return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
             if (app === 'teacher') {
                 if ((staff.portalAccess || 'both').toLowerCase() === 'admin') return res.status(403).json({ message: 'You are assigned to the main school portal. Please sign in there instead.' });
                 const token = jwt.sign({ staffId: staff._id.toString(), username: staff.portalUsername, role: staff.role || 'teacher', name: staff.employeeName || staff.name }, process.env.JWT_SECRET || 'shulecloud_student_secret_2024', { expiresIn: '7d' });

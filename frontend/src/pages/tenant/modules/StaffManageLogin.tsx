@@ -1,4 +1,4 @@
-import { Home, Eye, EyeOff, Save, Mail, Key, RefreshCcw, ExternalLink, Loader2, Search, Lock, MessageSquare } from "lucide-react";
+import { Home, Eye, EyeOff, Save, Mail, Key, RefreshCcw, ExternalLink, Loader2, Search, Lock, MessageSquare, ShieldCheck, ShieldOff } from "lucide-react";
 import { useState } from "react";
 import UsernameInput from "@/components/UsernameInput";
 import { useItems } from "@/hooks/useItems";
@@ -83,6 +83,16 @@ export default function StaffManageLogin() {
             return api.patch(`/staff/${staff._id}/portal-credentials`, { portalPassword: password });
         },
         onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["staff"] }); toast.success("Password reset!"); },
+    });
+
+    const accessMut = useMutation({
+        mutationFn: async ({ staff, enabled }: { staff: any; enabled: boolean }) =>
+            api.patch(`/staff/${staff._id}/portal-credentials`, { portalLoginEnabled: enabled }),
+        onSuccess: (_result, { enabled }) => {
+            queryClient.invalidateQueries({ queryKey: ["staff"] });
+            toast.success(enabled ? "Staff login restored" : "Staff login restricted");
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not update staff login access"),
     });
 
     const bulkGenerate = () => {
@@ -214,7 +224,7 @@ export default function StaffManageLogin() {
                                 ) : filtered.map((s: any) => (
                                     <tr key={s._id} className="hover:bg-slate-50/50 transition-colors">
                                         <td className="py-3 px-4 font-bold text-slate-500">{s.nationalId || s._id?.slice(-6)}</td>
-                                        <td className="py-3 px-4 font-black text-slate-800">{s.employeeName || s.name}</td>
+                                        <td className="py-3 px-4 font-black text-slate-800">{s.employeeName || s.name}<span className={`block mt-1 text-[9px] uppercase tracking-wide ${s.portalLoginEnabled === false ? "text-rose-600" : "text-emerald-600"}`}>{s.portalLoginEnabled === false ? "Login restricted" : "Login allowed"}</span></td>
                                         <td className="py-3 px-4 font-bold text-slate-600">{s.designation || "Staff"}</td>
                                         {/* Username — real-time uniqueness check */}
                                         <td className="py-3 px-4">
@@ -245,6 +255,12 @@ export default function StaffManageLogin() {
                                         {/* Actions */}
                                         <td className="py-3 px-4">
                                             <div className="flex items-center justify-center gap-2">
+                                                <button onClick={() => accessMut.mutate({ staff: s, enabled: s.portalLoginEnabled === false })} disabled={accessMut.isPending}
+                                                    title={s.portalLoginEnabled === false ? "Restore staff login" : "Restrict staff login"}
+                                                    className={`h-8 px-2 rounded-xl border flex items-center gap-1 text-[9px] font-black uppercase transition-colors ${s.portalLoginEnabled === false ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-100" : "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-100"}`}>
+                                                    {s.portalLoginEnabled === false ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
+                                                    {s.portalLoginEnabled === false ? "Allow" : "Restrict"}
+                                                </button>
                                                 <button onClick={() => saveMut.mutate(s)} title="Save credentials"
                                                     className="w-8 h-8 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-100 rounded-xl flex items-center justify-center transition-colors">
                                                     {saveMut.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}

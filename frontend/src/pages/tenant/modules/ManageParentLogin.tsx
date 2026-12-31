@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
     Home, Eye, EyeOff, Save, RefreshCcw, Key, Search,
-    ExternalLink, Loader2, Users, Copy, CheckCircle2, Phone, Lock
+    ExternalLink, Loader2, Users, Copy, CheckCircle2, Phone, Lock, ShieldCheck, ShieldOff
 } from "lucide-react";
 import UsernameInput from "@/components/UsernameInput";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -105,6 +105,16 @@ export default function ManageParentLogin() {
         },
         onSuccess: () => { qc.invalidateQueries({ queryKey: ["students"] }); toast.success("Credentials generated!"); },
         onError: (e: any) => toast.error(e?.response?.data?.message || "Failed — username may conflict with another user"),
+    });
+
+    const accessMut = useMutation({
+        mutationFn: async ({ student, enabled }: { student: any; enabled: boolean }) =>
+            api.patch(`/students/${student._id}/parent-credentials`, { parentPortalLoginEnabled: enabled }),
+        onSuccess: (_result, { enabled }) => {
+            qc.invalidateQueries({ queryKey: ["students"] });
+            toast.success(enabled ? "Parent portal login restored" : "Parent portal login restricted");
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not update parent login access"),
     });
 
     const bulkGenerate = () => {
@@ -306,6 +316,8 @@ export default function ManageParentLogin() {
                                             <td className="py-3 px-4 text-center">
                                                 {isDirty ? (
                                                     <span className="px-2 py-0.5 bg-amber-50 text-amber-600 border border-amber-200 rounded-lg text-[8px] font-black uppercase">Unsaved</span>
+                                                ) : s.parentPortalLoginEnabled === false ? (
+                                                    <span className="px-2 py-0.5 bg-rose-50 text-rose-600 border border-rose-200 rounded-lg text-[8px] font-black uppercase">Restricted</span>
                                                 ) : hasCredentials ? (
                                                     <span className="px-2 py-0.5 bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-lg text-[8px] font-black uppercase flex items-center gap-1 justify-center">
                                                         <CheckCircle2 className="w-2.5 h-2.5" /> Active
@@ -352,6 +364,14 @@ export default function ManageParentLogin() {
                                                     >
                                                         {copied === s._id ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                                                     </button>
+                                                    <button
+                                                        onClick={() => accessMut.mutate({ student: s, enabled: s.parentPortalLoginEnabled === false })}
+                                                        disabled={accessMut.isPending}
+                                                        title={s.parentPortalLoginEnabled === false ? "Restore parent portal login" : "Restrict parent portal login"}
+                                                        className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors ${s.parentPortalLoginEnabled === false ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-100" : "bg-rose-50 hover:bg-rose-100 text-rose-600 border-rose-100"}`}
+                                                    >
+                                                        {s.parentPortalLoginEnabled === false ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
+                                                    </button>
                                                 </div>
                                             </td>
                                         </tr>
@@ -364,7 +384,7 @@ export default function ManageParentLogin() {
                     {!isLoading && filtered.length > 0 && (
                         <div className="px-4 py-3 border-t border-slate-100 text-[9px] font-bold text-slate-400 uppercase tracking-widest flex items-center justify-between">
                             <span>Showing {filtered.length} of {studentsWithParents.length} parents</span>
-                            <span className="text-emerald-600">{withCreds} with active credentials</span>
+                            <span className="text-emerald-600">{withCreds} with credentials</span>
                         </div>
                     )}
                 </div>

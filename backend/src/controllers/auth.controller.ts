@@ -47,6 +47,9 @@ export const login = async (req: Request, res: Response) => {
                 if (designation.includes('teacher') || staffInfo.isTeachingStaff) role = 'teacher';
             }
         } catch (_) {}
+        if (staffInfo?.portalLoginEnabled === false) {
+            return res.status(403).json({ message: 'Staff portal access is currently restricted by the school.' });
+        }
 
         const userName = (user.name || (user.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : null)
             || staffInfo?.employeeName || user.email.split('@')[0]);

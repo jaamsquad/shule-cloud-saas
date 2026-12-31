@@ -57,7 +57,10 @@ export default function WhatsAppInbox() {
     });
 
     useEffect(() => {
-        if (selectedPhone && conversations.length && !conversations.some(c => c.phone === selectedPhone)) setSelectedPhone("");
+        if (selectedPhone && conversations.length && !conversations.some(c => c.phone === selectedPhone)) {
+            setSelectedPhone("");
+            setMobileChatOpen(false);
+        }
     }, [conversations, selectedPhone]);
     useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages.length, selectedPhone]);
 
@@ -82,17 +85,17 @@ export default function WhatsAppInbox() {
     };
 
     return (
-        <div className="p-4 md:p-6 max-w-[1500px] mx-auto h-[calc(100vh-5.5rem)] min-h-[560px] flex flex-col">
+        <div className="p-2 sm:p-4 md:p-6 max-w-[1500px] mx-auto h-[calc(100dvh-5rem)] min-h-[320px] lg:h-[calc(100vh-5.5rem)] lg:min-h-[560px] flex flex-col">
             <div className="flex items-center justify-between gap-3 mb-4 shrink-0">
                 <div>
                     <h1 className="text-xl md:text-2xl font-black text-slate-900 flex items-center gap-2"><MessageCircle className="w-6 h-6 text-emerald-600" /> WhatsApp Inbox</h1>
                     <p className="text-xs md:text-sm text-slate-500 mt-1">Read parent messages and reply from your school's selected WhatsApp account.</p>
                 </div>
-                <Link to="/integrations/whatsapp" className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 flex items-center gap-2 hover:bg-slate-50 shrink-0"><Settings2 className="w-4 h-4" /><span className="hidden sm:inline">WhatsApp settings</span></Link>
+                <Link to="/integrations/whatsapp/qr" className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 flex items-center gap-2 hover:bg-slate-50 shrink-0"><Settings2 className="w-4 h-4" /><span className="hidden sm:inline">WhatsApp settings</span></Link>
             </div>
 
-            {channelStatus && !channelStatus.configured && <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold shrink-0">Connect this school's WhatsApp account or explicitly select the shared ShuleCloud sender before replying. <Link to="/integrations/whatsapp" className="underline font-black">Configure WhatsApp</Link></div>}
-            {channelStatus?.configured && !channelStatus.enabled && <div className="mb-3 p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700 font-semibold shrink-0">WhatsApp sending is disabled for this school. Enable its WhatsApp integration to reply. <Link to="/integrations/whatsapp" className="underline font-black">Open settings</Link></div>}
+            {channelStatus && !channelStatus.configured && <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold shrink-0">Connect this school's WhatsApp account or explicitly select the shared ShuleCloud sender before replying. <Link to="/integrations/whatsapp/qr" className="underline font-black">Connect WhatsApp</Link></div>}
+            {channelStatus?.configured && !channelStatus.enabled && <div className="mb-3 p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700 font-semibold shrink-0">WhatsApp sending is disabled for this school. Enable its WhatsApp integration to reply. <Link to="/integrations/whatsapp/qr" className="underline font-black">Open settings</Link></div>}
 
             <div className="flex-1 min-h-0 rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-sm flex">
                 <aside className={`${mobileChatOpen ? "hidden" : "flex"} lg:flex w-full lg:w-[370px] shrink-0 border-r border-slate-200 flex-col`}>
@@ -109,7 +112,7 @@ export default function WhatsAppInbox() {
                     <div className="flex-1 overflow-y-auto">
                         {isLoading ? <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-emerald-600" /></div>
                             : conversationsError ? <p className="p-6 text-center text-xs text-rose-600">Could not load WhatsApp conversations. Refresh and try again.</p>
-                            : !conversations.length ? <div className="p-8 text-center"><div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3"><MessageCircle className="w-7 h-7" /></div><p className="text-sm font-bold text-slate-700">No conversations yet</p><p className="text-xs text-slate-400 mt-1">New WhatsApp messages will appear here when Meta delivers them to your webhook.</p></div>
+                            : !conversations.length ? <div className="p-8 text-center"><div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3"><MessageCircle className="w-7 h-7" /></div><p className="text-sm font-bold text-slate-700">No conversations yet</p><p className="text-xs text-slate-400 mt-1">Messages received by your connected WhatsApp QR account or Meta API account will appear here.</p></div>
                                 : visibleConversations.length === 0 ? <p className="p-6 text-center text-xs text-slate-400">No chats match your search.</p>
                                 : visibleConversations.map(c => <button key={c.phone} onClick={() => { setSelectedPhone(c.phone); setMobileChatOpen(true); }} className={`w-full text-left px-4 py-3 flex items-center gap-3 border-b border-slate-100 hover:bg-slate-50 ${selectedPhone === c.phone ? "bg-[#f0f2f5]" : "bg-white"}`}>
                                     <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-lg shrink-0">{avatarText(c.contactName, c.phone)}</div>
@@ -144,12 +147,12 @@ export default function WhatsAppInbox() {
                         </div>
                         <div className="px-3 md:px-5 py-3 bg-[#f0f2f5] border-t border-slate-200 shrink-0">
                             <div className="flex items-end gap-2">
-                                <textarea value={draft} onChange={e => setDraft(e.target.value.slice(0, 4096))} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendReply(); } }} rows={1} placeholder={channelStatus?.enabled ? "Type a message" : "Enable WhatsApp sending to reply"} disabled={!channelStatus?.enabled} className="flex-1 max-h-32 min-h-11 resize-y py-3 px-4 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:border-emerald-400 disabled:bg-slate-100 disabled:cursor-not-allowed" />
+                                <textarea value={draft} onChange={e => setDraft(e.target.value.slice(0, 4096))} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(min-width: 1024px)").matches) { e.preventDefault(); sendReply(); } }} rows={1} placeholder={channelStatus?.enabled ? "Type a message" : "Enable WhatsApp sending to reply"} disabled={!channelStatus?.enabled} className="flex-1 max-h-32 min-h-11 resize-y py-3 px-4 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:border-emerald-400 disabled:bg-slate-100 disabled:cursor-not-allowed" />
                                 <button onClick={sendReply} disabled={!draft.trim() || reply.isPending || !channelStatus?.enabled} className="w-11 h-11 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center disabled:opacity-40 shrink-0" title="Send WhatsApp reply">{reply.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
                             </div>
-                            <p className="text-[9px] text-slate-400 mt-1.5 ml-2">Enter to send · Shift+Enter for a new line</p>
+                            <p className="text-[9px] text-slate-400 mt-1.5 ml-2"><span className="hidden lg:inline">Enter to send · Shift+Enter for a new line</span><span className="lg:hidden">Tap send to reply · Enter adds a new line</span></p>
                         </div>
-                    </> : <div className="hidden lg:flex flex-1 items-center justify-center text-center bg-[#f0f2f5]"><div className="max-w-sm px-8"><div className="w-20 h-20 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-4"><MessageCircle className="w-10 h-10 text-emerald-600" /></div><h2 className="text-lg font-light text-slate-700">WhatsApp Web for your school</h2><p className="text-xs text-slate-500 mt-2">Select a conversation to read messages and reply. Incoming Meta webhook events are verified and stored securely for this school.</p></div></div>}
+                    </> : <div className="hidden lg:flex flex-1 items-center justify-center text-center bg-[#f0f2f5]"><div className="max-w-sm px-8"><div className="w-20 h-20 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-4"><MessageCircle className="w-10 h-10 text-emerald-600" /></div><h2 className="text-lg font-light text-slate-700">WhatsApp Web for your school</h2><p className="text-xs text-slate-500 mt-2">Select a conversation to read messages and reply. Incoming messages from your connected QR account or Meta API account appear here.</p></div></div>}
                 </section>
             </div>
         </div>

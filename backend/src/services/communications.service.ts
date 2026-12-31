@@ -155,30 +155,20 @@ export const resolveWhatsAppSender = async (settings: any, schoolId?: string): P
     // into the platform account before any shared credentials can be selected.
     const mode = ['school', 'platform', 'auto'].includes(String(settings.whatsappAccountMode || ''))
         ? String(settings.whatsappAccountMode) : 'school';
-    const legacyProvider = !settings.whatsappAccountMode ? String(settings.whatsappProvider || '') : '';
     const ownQrConnected = !!schoolId && (await whatsAppManager.getStatus(schoolId)).status === 'connected';
 
-    if (legacyProvider === 'qr') {
-        return ownQrConnected ? { kind: 'qr', provider: 'qr', sessionId: schoolId! } : null;
-    }
-    if (legacyProvider === 'api') {
-        if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
-        const credentials = mode === 'platform' ? platformApi : null;
-        return credentials ? { kind: 'api', provider: 'platform_api', ...credentials } : null;
-    }
-
     if (mode === 'school') {
-        if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
-        return ownQrConnected ? { kind: 'qr', provider: 'qr', sessionId: schoolId! } : null;
+        if (ownQrConnected) return { kind: 'qr', provider: 'qr', sessionId: schoolId! };
+        return ownApi ? { kind: 'api', provider: 'api', ...ownApi } : null;
     }
 
     if (mode === 'platform') {
-        if (platformApi) return { kind: 'api', provider: 'platform_api', ...platformApi };
         const platformQrConnected = (await whatsAppManager.getStatus('platform')).status === 'connected';
-        return platformQrConnected ? { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' } : null;
+        if (platformQrConnected) return { kind: 'qr', provider: 'platform_qr', sessionId: 'platform' };
+        return platformApi ? { kind: 'api', provider: 'platform_api', ...platformApi } : null;
     }
 
-    // Automatic mode chooses between this school's own QR and Meta connections.
+    // Automatic mode prefers a live linked QR account, then falls back to Meta API.
     // The shared platform account is selected only by choosing platform mode.
     if (ownQrConnected) return { kind: 'qr', provider: 'qr', sessionId: schoolId! };
     if (ownApi) return { kind: 'api', provider: 'api', ...ownApi };
