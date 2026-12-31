@@ -9,7 +9,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
@@ -43,6 +47,30 @@ class MainActivity : AppCompatActivity() {
     private var backPressedOnce = false
     private val downloadReceiver = DownloadCompleteReceiver()
     private var currentPopup: WebView? = null
+    private val softRefreshHandler = Handler(Looper.getMainLooper())
+    private val softRefreshIntervalMs = 5 * 60 * 1000L
+    private val softRefreshIdleMs = 4 * 60 * 1000L
+    private var lastUserInteractionAt = 0L
+    private val softRefreshTask = object : Runnable {
+        override fun run() {
+            val isIdle = SystemClock.elapsedRealtime() - lastUserInteractionAt >= softRefreshIdleMs
+            if (isIdle && !isFinishing && !isDestroyed && NetworkUtil.isOnline(this@MainActivity)
+                && webView.url != null && !binding.errorView.root.isShown
+            ) {
+                // Refresh active React Query data without reloading the WebView or
+                // disturbing a respondent who is typing into a form.
+                webView.evaluateJavascript(
+                    """(function(){
+                        var active=document.activeElement;
+                        var editing=active && active.matches('input,textarea,select,[contenteditable="true"]');
+                        if(!editing) window.dispatchEvent(new CustomEvent('shulecloud:soft-refresh'));
+                    })();""".trimIndent(),
+                    null
+                )
+            }
+            softRefreshHandler.postDelayed(this, softRefreshIntervalMs)
+        }
+    }
 
     // ── Activity result launchers ─────────────────────────────────────────────
     private val fileChooserLauncher =
@@ -90,7 +118,6 @@ class MainActivity : AppCompatActivity() {
         configureWebView()
         configureCookies()
         setupClients { keepSplash = false }
-        setupPullToRefresh()
         setupDownloads()
         setupBack()
         setupErrorRetry()
@@ -412,14 +439,10 @@ class MainActivity : AppCompatActivity() {
             onPageStarted = { binding.progressBar.show(); onFirstPaint() },
             onPageFinished = { url ->
                 binding.progressBar.hide()
-                binding.swipeRefresh.isRefreshing = false
                 rememberSchoolFromUrl(url)
                 injectBridges()
             },
-            onError = {
-                binding.swipeRefresh.isRefreshing = false
-                showError(it)
-            },
+            onError = { showError(it) },
             openExternal = ::openInExternalBrowser,
             downloadDoc = ::downloadDocumentUrl
         )
@@ -526,24 +549,6 @@ class MainActivity : AppCompatActivity() {
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
-            }
-        }
-    }
-
-    /** Reload the current school page when the user pulls down at the top. */
-    private fun setupPullToRefresh() {
-        binding.swipeRefresh.setColorSchemeResources(R.color.purple)
-        binding.swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            webView.canScrollVertically(-1)
-        }
-        binding.swipeRefresh.setOnRefreshListener {
-            if (!NetworkUtil.isOnline(this)) {
-                binding.swipeRefresh.isRefreshing = false
-                showError(ErrorType.NO_INTERNET)
-            } else if (webView.url != null) {
-                webView.reload()
-            } else {
-                webView.loadUrl(AppConfig.launchUrl(this))
             }
         }
     }
@@ -709,9 +714,28 @@ class MainActivity : AppCompatActivity() {
         webView.saveState(outState)
     }
 
-    override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
+            lastUserInteractionAt = SystemClock.elapsedRealtime()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lastUserInteractionAt = SystemClock.elapsedRealtime()
+        softRefreshHandler.removeCallbacks(softRefreshTask)
+        softRefreshHandler.postDelayed(softRefreshTask, softRefreshIntervalMs)
+    }
+
+    override fun onPause() {
+        softRefreshHandler.removeCallbacks(softRefreshTask)
+        super.onPause()
+        CookieManager.getInstance().flush()
+    }
 
     override fun onDestroy() {
+        softRefreshHandler.removeCallbacks(softRefreshTask)
         try { unregisterReceiver(downloadReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }

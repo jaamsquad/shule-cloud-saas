@@ -179,7 +179,7 @@ class WhatsAppSessionManager extends EventEmitter {
     /** Create (or reuse) a school's WhatsApp socket and begin connecting. */
     async connect(schoolId: string): Promise<SessionMeta> {
         const existing = this.sessions.get(schoolId);
-        if (existing && (existing.connecting || existing.status === 'connected')) {
+        if (existing && (existing.connecting || (existing.status === 'connected' && existing.sock))) {
             return this.metaDoc(existing);
         }
 
@@ -417,20 +417,24 @@ class WhatsAppSessionManager extends EventEmitter {
     async sendText(schoolId: string, toPhone: string, text: string): Promise<{ id?: string }> {
         let s = this.sessions.get(schoolId);
 
-        // After a backend restart the in-memory socket is gone but the saved creds
-        // remain. If the stored status says 'connected', silently re-establish the
-        // socket from those creds and wait briefly for it to come online.
+        // The stored record may say connected while this process has no live
+        // socket (for example immediately after a restart). Reconnect and wait
+        // for the socket before attempting to send. Also repair a stale in-memory
+        // session that has a connected status but no socket.
         if (!s || s.status !== 'connected' || !s.sock) {
             const stored = await this.getStatus(schoolId);
-            if (stored.status === 'connected' && !this.isLive(schoolId)) {
-                await this.connect(schoolId).catch(() => {});
+            const canReconnect = stored.status === 'connected' || s?.connecting || s?.status === 'reconnecting';
+            if (canReconnect) {
+                if (!s?.connecting) await this.connect(schoolId);
                 await this.waitForConnected(schoolId, 12_000);
                 s = this.sessions.get(schoolId);
             }
         }
 
         if (!s || s.status !== 'connected' || !s.sock) {
-            throw new Error('WhatsApp is not connected. Open Communications → WhatsApp Integration and scan the QR code.');
+            throw new Error(schoolId === 'platform'
+                ? 'The owner WhatsApp session is not live. Open Owner → WhatsApp settings, reconnect the account, then try again.'
+                : 'WhatsApp is not connected. Open Communications → WhatsApp Integration and scan the QR code.');
         }
         const jid = toPhone.includes('@') ? toPhone : `${toPhone.replace(/[^\d]/g, '')}@s.whatsapp.net`;
         const sent = await s.sock.sendMessage(jid, { text });
@@ -484,6 +488,20 @@ class WhatsAppSessionManager extends EventEmitter {
         try {
             const { ObjectId } = await import('mongodb');
             const meta = getMetaDb();
+            // The owner/platform linked account is stored in the meta database,
+            // not in a tenant database. Restore it too so its persisted status
+            // cannot appear connected while the process has no usable socket.
+            const platformStored = await meta.collection(SESSIONS_COLL)
+                .findOne({ schoolId: 'platform', status: 'connected' }).catch(() => null);
+            const platformCreds = platformStored && await meta.collection('whatsapp_auth')
+                .findOne({ _id: 'creds' as any }).catch(() => null);
+            if (platformStored && platformCreds && !this.sessions.has('platform')) {
+                this.connect('platform').catch((e: any) =>
+                    logEvent('platform', 'restore_error', { error: e?.message || String(e) })
+                );
+                logEvent('platform', 'restore_on_boot');
+            }
+
             const tenants = await meta.collection('Tenant').find({ status: 'active' }).project({ _id: 1, subdomain: 1, databaseName: 1 }).toArray();
             for (const t of tenants) {
                 const schoolId = t._id.toString();

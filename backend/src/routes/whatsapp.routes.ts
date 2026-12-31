@@ -554,11 +554,12 @@ router.post('/whatsapp/platform/send', rateLimit(30, 60_000), async (req, res) =
     if (!message) return res.status(400).json({ message: 'Write a message first.' });
     if (message.length > 4096) return res.status(400).json({ message: 'WhatsApp messages are limited to 4096 characters.' });
     try {
-        const status = await whatsAppManager.getStatus(PLATFORM);
-        if (status.status !== 'connected') return res.status(409).json({ message: 'The platform WhatsApp account is not connected. Link it in Owner WhatsApp settings first.' });
+        // sendText can restore a saved owner session or wait for an in-progress
+        // reconnect. A persisted "connected" label alone is not a live socket.
         const result = await whatsAppManager.sendText(PLATFORM, to, message);
         return res.json({ ok: true, id: result.id });
     } catch (e: any) {
+        console.error('[WhatsApp] platform send failed:', e?.stack || e);
         return res.status(502).json({ message: e?.message || 'WhatsApp message could not be sent.' });
     }
 });

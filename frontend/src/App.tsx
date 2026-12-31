@@ -1,7 +1,8 @@
+import { useEffect } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { SeoManager } from "@/seo/seo";
 import { PermissionsProvider } from "@/contexts/PermissionsContext";
@@ -455,6 +456,18 @@ import StoreOrderConfirmation from "./modules/pos/pages/store/StoreOrderConfirma
 
 const queryClient = new QueryClient();
 
+function NativeSoftRefreshBridge() {
+  const client = useQueryClient();
+  useEffect(() => {
+    const refreshActiveData = () => {
+      void client.invalidateQueries({ refetchType: "active" });
+    };
+    window.addEventListener("shulecloud:soft-refresh", refreshActiveData);
+    return () => window.removeEventListener("shulecloud:soft-refresh", refreshActiveData);
+  }, [client]);
+  return null;
+}
+
 const App = () => {
   const { portal } = resolvePortal();
   const active = localStorage.getItem("active_portal");
@@ -475,6 +488,7 @@ const App = () => {
   if (portalApp) {
     return (
       <QueryClientProvider client={queryClient}>
+        <NativeSoftRefreshBridge />
         <TooltipProvider>
           <Toaster />
           <Sonner />
@@ -490,6 +504,7 @@ const App = () => {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <NativeSoftRefreshBridge />
       <TooltipProvider>
         <PermissionsProvider>
         <Toaster />

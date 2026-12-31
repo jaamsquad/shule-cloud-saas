@@ -91,7 +91,10 @@ export default function OwnerMessages() {
             setWhatsAppTarget(null);
             setWhatsAppDraft("");
         } catch (cause: any) {
-            toast.error(cause?.response?.data?.message || "WhatsApp message could not be sent.");
+            toast.error(
+                cause?.response?.data?.message || cause?.response?.data?.error || cause?.message ||
+                "WhatsApp message could not be sent."
+            );
         } finally {
             setWhatsAppSending(false);
         }

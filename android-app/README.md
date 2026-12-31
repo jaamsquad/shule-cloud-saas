@@ -10,7 +10,8 @@ to each school's subdomain, and keeps the session across launches.
 
 ## Features
 - Splash screen (AndroidX SplashScreen) with the ShuleCloud logo.
-- Pull down at the top of a page to refresh it.
+- Quietly refreshes active page data every five minutes while the app is idle,
+  without reloading the page or interrupting focused form fields.
 - Connectivity check on launch; a custom **offline** page with **Retry**.
 - Loads `shulecloud.com/login`; allows the redirect to `*.shulecloud.com`.
 - **Session persistence:** cookies (incl. third-party for subdomains), DOM /
