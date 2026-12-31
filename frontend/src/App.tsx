@@ -375,7 +375,6 @@ import RulesRegulations from "./pages/tenant/modules/RulesRegulations";
 import NumberingSettings from "./pages/tenant/modules/NumberingSettings";
 import { MarksApprovalList, MarksApprovalReview } from "./pages/tenant/modules/MarksApprovals";
 import GradingTemplates from "./pages/tenant/modules/settings/GradingTemplates";
-import CurriculumSettings from "./pages/tenant/modules/CurriculumSettings";
 import ReportCardTemplates from "./pages/tenant/modules/ReportCardTemplates";
 import ThemeLanguage from "./pages/tenant/modules/ThemeLanguage";
 import AccountSettings from "./pages/tenant/modules/AccountSettings";
@@ -1107,7 +1106,6 @@ const App = () => {
               <Route path="/marks-approval/:id" element={<MarksApprovalReview />} />
               <Route path="/settings/grading" element={<Navigate to="/settings/grading-templates" replace />} />
               <Route path="/settings/grading-templates" element={<GradingTemplates />} />
-              <Route path="/settings/curriculum" element={<CurriculumSettings />} />
               <Route path="/settings/report-templates" element={<ReportCardTemplates />} />
               <Route path="/settings/domains" element={<DomainSettings />} />
               <Route path="/settings/theme" element={<ThemeLanguage />} />
