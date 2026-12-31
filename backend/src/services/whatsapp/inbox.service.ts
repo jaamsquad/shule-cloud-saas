@@ -11,6 +11,10 @@ export interface WhatsAppMessageInput {
     chatJidAlt?: string | null;
     isGroup?: boolean;
     groupName?: string | null;
+    /** Participant who authored a group message. */
+    senderJid?: string | null;
+    senderJidAlt?: string | null;
+    senderName?: string | null;
     text: string;
     direction: WhatsAppDirection;
     status?: string;
@@ -73,6 +77,9 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
         chatJidAlt: input.chatJidAlt || null,
         isGroup: input.isGroup === true,
         groupName: input.groupName || null,
+        senderJid: input.senderJid || null,
+        senderJidAlt: input.senderJidAlt || null,
+        senderName: input.senderName || null,
         text: String(input.text || ''),
         direction: input.direction,
         status: input.status || (input.direction === 'inbound' ? 'received' : 'sent'),
@@ -101,6 +108,9 @@ export async function recordWhatsAppMessage(db: Db, input: WhatsAppMessageInput)
             ...(input.chatJidAlt ? { chatJidAlt: input.chatJidAlt } : {}),
             ...(input.isGroup ? { isGroup: true } : {}),
             ...(input.groupName ? { groupName: input.groupName } : {}),
+            ...(input.senderJid ? { senderJid: input.senderJid } : {}),
+            ...(input.senderJidAlt ? { senderJidAlt: input.senderJidAlt } : {}),
+            ...(input.senderName ? { senderName: input.senderName } : {}),
             lastMessage: message.text,
             lastMessageAt: timestamp,
             lastDirection: input.direction,

@@ -28,7 +28,7 @@ import { getMetaDb, getTenantDb, subdomainToDbName } from '../lib/mongodb';
 import { logEvent } from '../services/whatsapp/logger';
 import { getCommSettings, resolveWhatsAppSender } from '../services/communications.service';
 import { findWhatsAppContactName, normalizeWhatsAppPhone, recordWhatsAppMessage, updateWhatsAppMessageStatus } from '../services/whatsapp/inbox.service';
-import { resolveStaffPermissions } from '../lib/permissions';
+import { permsToModules, resolveStaffPermissions } from '../lib/permissions';
 
 const router = Router();
 
@@ -285,6 +285,114 @@ async function requireWhatsAppInboxAccess(req: Request, res: Response): Promise<
     return false;
 }
 
+async function requireWhatsAppFeeBalanceAccess(req: Request, res: Response): Promise<boolean> {
+    const user = req.tenantContext?.user;
+    const role = String(user?.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+    if (['school admin', 'super admin', 'admin', 'principal'].includes(role)) return true;
+    if (!user?.staffId || !req.tenantDb || !ObjectId.isValid(String(user.staffId))) {
+        res.status(403).json({ message: 'Fee balance messaging requires school finance permission.' });
+        return false;
+    }
+    try {
+        const staff = await req.tenantDb.collection('staff').findOne({ _id: new ObjectId(String(user.staffId)) });
+        if (!staff) {
+            res.status(403).json({ message: 'Fee balance messaging requires school finance permission.' });
+            return false;
+        }
+        const titles = [staff.designation, ...(Array.isArray(staff.roles) ? staff.roles : [])].filter(Boolean).join(' ');
+        const permissions = await resolveStaffPermissions(req.tenantDb, staff, { teacherFallback: false });
+        if (/head\s*-?\s*teacher|head\s*master|head\s*mistress|principal/i.test(titles)
+            || permissions.includes('*') || permsToModules(permissions).includes('fees')) return true;
+    } catch { /* fail closed below */ }
+    res.status(403).json({ message: 'Fee balance messaging requires school finance permission.' });
+    return false;
+}
+
+async function buildWhatsAppFeeBalance(db: any, studentId: string) {
+    const ids: any[] = [studentId];
+    if (ObjectId.isValid(studentId)) ids.push(new ObjectId(studentId));
+    const student = await db.collection('students').findOne({ _id: { $in: ids } });
+    if (!student) return null;
+    const stringIds = [...new Set([studentId, String(student._id)])];
+    const registrationNumbers = [...new Set([student.registrationNo, student.admNo, student.studentId].filter(Boolean).map(String))];
+    const match: any[] = [
+        { studentId: { $in: [...ids, ...stringIds] } },
+        { student_id: { $in: [...ids, ...stringIds] } },
+        { student: { $in: [...ids, ...stringIds] } },
+    ];
+    for (const registrationNo of registrationNumbers) match.push({ registrationNo }, { admNo: registrationNo });
+    const invoices = await db.collection('invoices').find({ $or: match }).toArray();
+    let billed = 0, paid = 0, outstanding = 0, outstandingInvoices = 0;
+    for (const invoice of invoices) {
+        const status = String(invoice.status || '').trim().toLowerCase();
+        if (status === 'voided') continue;
+        const total = Number(invoice.total_due ?? invoice.total ?? invoice.amount) || 0;
+        const isPaid = status === 'paid';
+        const invoicePaid = Number(invoice.amount_paid ?? invoice.paid_amount ?? invoice.amountPaid ?? (isPaid ? total : 0)) || 0;
+        const explicitBalance = invoice.balance == null || invoice.balance === '' ? NaN : Number(invoice.balance);
+        const invoiceBalance = status === 'waived' ? 0 : Math.max(0, Number.isFinite(explicitBalance) ? explicitBalance : total - invoicePaid);
+        billed += total;
+        paid += invoicePaid;
+        outstanding += invoiceBalance;
+        if (invoiceBalance > 0) outstandingInvoices++;
+    }
+    const feeCredit = Math.max(0, Number(student.feeCredit) || 0);
+    return {
+        studentId: String(student._id),
+        studentName: student.studentName || student.name || `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student',
+        admissionNo: student.registrationNo || student.admNo || '',
+        className: student.studentClass || student.currentClass || '',
+        billed: Math.round(billed * 100) / 100,
+        paid: Math.round(paid * 100) / 100,
+        feeCredit: Math.round(feeCredit * 100) / 100,
+        balance: Math.round(Math.max(0, outstanding - feeCredit) * 100) / 100,
+        outstandingInvoices,
+        guardianPhones: [student.parentPhone, student.fatherPhone, student.motherPhone, student.guardianPhone, student.phone, student.mobile, student.primaryPhone]
+            .flatMap(value => Array.isArray(value) ? value : [value]).filter(Boolean).map((value: any) => normalizeWhatsAppPhone(String(value))),
+    };
+}
+
+async function loadInboxFeeBalanceContext(req: Request, res: Response) {
+    const schoolId = requireSchool(req, res);
+    if (!schoolId) return null;
+    if (!(await requireWhatsAppInboxAccess(req, res)) || !(await requireWhatsAppFeeBalanceAccess(req, res))) return null;
+    const db = req.tenantDb;
+    if (!db) { res.status(401).json({ message: 'School database is unavailable' }); return null; }
+    const phone = normalizeWhatsAppPhone(String(req.params.phone || ''));
+    if (phone.length < 8 || phone.length > 15) { res.status(400).json({ message: 'Fee balances can only be sent to a one-to-one WhatsApp chat.' }); return null; }
+    const conversation = await db.collection<any>('whatsapp_conversations').findOne({ _id: phone });
+    if (!conversation) { res.status(404).json({ message: 'WhatsApp conversation was not found for this school' }); return null; }
+    if (conversation.isGroup || String(conversation.chatJid || '').endsWith('@g.us')) {
+        res.status(400).json({ message: 'Fee balances can only be sent in a one-to-one chat.' }); return null;
+    }
+    const studentId = String(req.method === 'GET' ? req.query.studentId || '' : req.body?.studentId || '');
+    if (!ObjectId.isValid(studentId)) { res.status(400).json({ message: 'Choose a student first.' }); return null; }
+    const summary = await buildWhatsAppFeeBalance(db, studentId);
+    if (!summary) { res.status(404).json({ message: 'The selected student was not found in this school.' }); return null; }
+
+    const idValues: any[] = [summary.studentId];
+    if (ObjectId.isValid(summary.studentId)) idValues.push(new ObjectId(summary.studentId));
+    const linkedParents = await db.collection('parents').find({
+        $or: [
+            { 'linkedStudents.studentId': { $in: idValues } },
+            { studentId: { $in: idValues } },
+            { studentIds: { $in: idValues } },
+        ],
+    }, { projection: { primaryPhone: 1, phone: 1, whatsappNumber: 1, mobile: 1, contactPhone: 1 } }).toArray().catch(() => []);
+    const guardianPhones = new Set<string>(summary.guardianPhones);
+    for (const parent of linkedParents as any[]) {
+        for (const value of [parent.primaryPhone, parent.phone, parent.whatsappNumber, parent.mobile, parent.contactPhone]) {
+            if (value) guardianPhones.add(normalizeWhatsAppPhone(String(value)));
+        }
+    }
+    const recipientPhones = [phone, normalizeWhatsAppPhone(String(conversation.chatJidAlt || ''))];
+    if (!recipientPhones.some(value => value && guardianPhones.has(value))) {
+        res.status(403).json({ message: 'This chat number does not match a parent or student phone saved for the selected student. Update the student or parent contact before sending a fee balance.' });
+        return null;
+    }
+    return { db, schoolId, phone, conversation, summary };
+}
+
 // ── Lightweight in-memory rate limiter for connection endpoints ───────────────
 const hits = new Map<string, { count: number; resetAt: number }>();
 function rateLimit(max: number, windowMs: number) {
@@ -408,10 +516,54 @@ router.get('/whatsapp/inbox/:phone/messages', async (req, res) => {
             id: String(row._id), messageId: row.messageId || String(row._id), phone: row.phone,
             text: row.text || '', direction: row.direction, status: row.status || 'sent',
             messageType: row.messageType || 'text', error: row.error || null,
+            senderJid: row.senderJid || null, senderJidAlt: row.senderJidAlt || null, senderName: row.senderName || null,
             accountProvider: row.accountProvider || null, accountId: row.accountId || null,
             timestamp: row.timestamp || row.createdAt,
         })));
     } catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+router.get('/whatsapp/inbox/:phone/fee-balance', async (req, res) => {
+    try {
+        const context = await loadInboxFeeBalanceContext(req, res);
+        if (!context) return;
+        const { guardianPhones: _guardianPhones, ...summary } = context.summary;
+        res.json(summary);
+    } catch (e: any) { res.status(500).json({ message: e?.message || 'Could not load the student fee balance' }); }
+});
+
+router.post('/whatsapp/inbox/:phone/fee-balance', rateLimit(15, 60_000), async (req, res) => {
+    try {
+        const context = await loadInboxFeeBalanceContext(req, res);
+        if (!context) return;
+        const { db, schoolId, phone, conversation, summary } = context;
+        const money = (amount: number) => `KES ${Number(amount || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const studentLabel = `${summary.studentName}${summary.admissionNo ? ` (${summary.admissionNo})` : ''}`;
+        const message = [
+            'School fee balance',
+            `Student: ${studentLabel}${summary.className ? ` · ${summary.className}` : ''}`,
+            `Total billed: ${money(summary.billed)}`,
+            `Payments recorded: ${money(summary.paid)}`,
+            ...(summary.feeCredit > 0 ? [`Available fee credit: ${money(summary.feeCredit)}`] : []),
+            `Outstanding balance: ${money(summary.balance)}`,
+            `Outstanding invoices: ${summary.outstandingInvoices}`,
+            'Please contact the school office if you need a detailed statement.',
+        ].join('\n');
+        const actor = req.tenantContext?.user;
+        const results = await (await import('../services/communications.service')).sendWhatsApp(db, {
+            to: [phone], message, schoolId, createdBy: actor?.staffId || undefined, audience: 'whatsapp_inbox_fee_balance',
+            preferredProvider: conversation.accountProvider || undefined,
+            preferredAccountId: conversation.accountId || conversation.accountPhoneId || undefined,
+            preferredRecipientAddress: conversation.chatJid || undefined,
+            preferredRecipientFallbackAddress: conversation.chatJidAlt || undefined,
+        });
+        if (!results.some(result => result.status === 'sent')) {
+            const reason = results.find(result => result.error)?.error || 'WhatsApp could not send the fee balance.';
+            logEvent(schoolId, 'error', { operation: 'inbox_fee_balance', provider: conversation.accountProvider || 'auto', reason });
+            return res.status(502).json({ message: reason, results });
+        }
+        res.json({ ok: true, studentName: summary.studentName, balance: summary.balance, results });
+    } catch (e: any) { res.status(400).json({ message: e?.message || 'Could not send the student fee balance' }); }
 });
 
 // Sync the groups currently joined by this school's linked QR account.

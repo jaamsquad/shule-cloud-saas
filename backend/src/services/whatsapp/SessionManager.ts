@@ -253,6 +253,8 @@ class WhatsAppSessionManager extends EventEmitter {
                     const remoteJidAlt: string = msg?.key?.remoteJidAlt || '';
                     if (!remoteJid) continue;
                     const isGroup = remoteJid.endsWith('@g.us');
+                    const senderJid: string | null = isGroup ? String(msg?.key?.participant || '') || null : null;
+                    const senderJidAlt: string | null = isGroup ? String(msg?.key?.participantAlt || '') || null : null;
                     const content = msg?.message || {};
                     const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || '';
                     const messageType = Object.keys(content)[0]?.replace(/Message$/, '') || 'text';
@@ -279,6 +281,9 @@ class WhatsAppSessionManager extends EventEmitter {
                         chatJid: remoteJid,
                         chatJidAlt: /@s\.whatsapp\.net$/i.test(remoteJidAlt) ? remoteJidAlt : null,
                         isGroup,
+                        senderJid,
+                        senderJidAlt,
+                        senderName: isGroup ? String(msg?.pushName || '').trim() || null : null,
                         text: text || `[${messageType} message]`,
                         direction: fromMe ? 'outbound' : 'inbound',
                         status: fromMe ? 'sent' : 'received',

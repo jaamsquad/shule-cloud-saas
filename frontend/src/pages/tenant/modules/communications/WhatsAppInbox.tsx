@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCheck, Clock3, Loader2, MessageCircle, Search, Send, Settings2, ShieldCheck, Plus, UsersRound, UserRoundPlus, GraduationCap, X, } from "lucide-react";
+import { ArrowLeft, CheckCheck, Clock3, Loader2, MessageCircle, Search, Send, Settings2, ShieldCheck, Plus, UsersRound, UserRoundPlus, GraduationCap, Wallet, X, } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 
@@ -14,6 +14,7 @@ type Conversation = {
 type ChatMessage = {
     id: string; phone: string; text: string; direction: "inbound" | "outbound";
     status: string; messageType: string; error?: string | null; timestamp: string;
+    senderName?: string | null; senderJid?: string | null; senderJidAlt?: string | null;
 };
 
 const timeLabel = (value?: string) => {
@@ -48,6 +49,7 @@ export default function WhatsAppInbox() {
     const [saveContactOpen, setSaveContactOpen] = useState(false);
     const [contactNameDraft, setContactNameDraft] = useState("");
     const [resultsOpen, setResultsOpen] = useState(false);
+    const [feeBalanceOpen, setFeeBalanceOpen] = useState(false);
     const [studentSearch, setStudentSearch] = useState("");
     const [selectedStudent, setSelectedStudent] = useState<any>(null);
     const [resultYear, setResultYear] = useState("");
@@ -88,7 +90,7 @@ export default function WhatsAppInbox() {
     const { data: students = [], isLoading: studentsLoading } = useQuery<any[]>({
         queryKey: ["whatsapp_result_students", studentSearch],
         queryFn: async () => (await api.get("/communications/contacts", { params: { type: "students", q: studentSearch } })).data || [],
-        enabled: resultsOpen && studentSearch.trim().length >= 2,
+        enabled: (resultsOpen || feeBalanceOpen) && studentSearch.trim().length >= 2,
         staleTime: 15_000,
     });
     const { data: resultExamData } = useQuery<any>({
@@ -96,6 +98,12 @@ export default function WhatsAppInbox() {
         queryFn: async () => (await api.get("/messaging/exams", { params: { term: "all" } })).data || {},
         enabled: resultsOpen,
         staleTime: 30_000,
+    });
+    const { data: feeBalanceSummary, isLoading: feeBalanceLoading, isError: feeBalanceError } = useQuery<any>({
+        queryKey: ["whatsapp_fee_balance", selectedPhone, selectedStudent?.id],
+        queryFn: async () => (await api.get(`/whatsapp/inbox/${encodeURIComponent(selectedPhone)}/fee-balance`, { params: { studentId: selectedStudent.id } })).data,
+        enabled: feeBalanceOpen && !!selectedStudent?.id,
+        staleTime: 5_000,
     });
     const resultExams = useMemo(() => {
         const rows = Array.isArray(resultExamData?.exams) ? resultExamData.exams : [];
@@ -179,6 +187,19 @@ export default function WhatsAppInbox() {
         onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send the selected result"),
     });
 
+    const sendFeeBalance = useMutation({
+        mutationFn: async () => {
+            if (!current || !selectedStudent) throw new Error("Choose a student first.");
+            return (await api.post(`/whatsapp/inbox/${encodeURIComponent(current.phone)}/fee-balance`, { studentId: selectedStudent.id })).data;
+        },
+        onSuccess: async (result: any) => {
+            toast.success(`${result.studentName}'s fee balance was sent.`);
+            setFeeBalanceOpen(false); setSelectedStudent(null); setStudentSearch("");
+            await Promise.all([qc.invalidateQueries({ queryKey: ["whatsapp_messages", selectedPhone] }), qc.invalidateQueries({ queryKey: ["whatsapp_inbox"] })]);
+        },
+        onError: (e: any) => toast.error(e?.response?.data?.message || "Could not send the selected fee balance"),
+    });
+
     const filteredTotal = useMemo(() => conversations.reduce((n, c) => n + (c.unreadCount || 0), 0), [conversations]);
     const sendReply = () => {
         const message = draft.trim();
@@ -241,7 +262,8 @@ export default function WhatsAppInbox() {
                             <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black shrink-0">{current.isGroup ? <UsersRound className="w-5 h-5" /> : avatarText(current.contactName, current.phone)}</div>
                             <div className="min-w-0"><p className="text-sm font-black text-slate-800 truncate">{current.groupName || current.contactName || `+${current.phone}`}</p><p className="text-[11px] text-slate-500">{current.isGroup ? `${current.participants || "Group"} participants` : `+${current.phone}`}</p></div>
                             {!current.isGroup && !current.contactName && <button onClick={() => { setContactNameDraft(""); setSaveContactOpen(true); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><UserRoundPlus className="w-3.5 h-3.5" /><span className="hidden sm:inline">Save contact</span></button>}
-                            {!current.isGroup && <button onClick={() => { setResultsOpen(true); setSelectedStudent(null); setStudentSearch(""); setResultYear(""); setResultTerm(""); setResultExamId(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><GraduationCap className="w-3.5 h-3.5" /><span className="hidden sm:inline">Send result</span></button>}
+                            {!current.isGroup && <button onClick={() => { setResultsOpen(true); setFeeBalanceOpen(false); setSelectedStudent(null); setStudentSearch(""); setResultYear(""); setResultTerm(""); setResultExamId(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1"><GraduationCap className="w-3.5 h-3.5" /><span className="hidden sm:inline">Send result</span></button>}
+                            {!current.isGroup && <button onClick={() => { setFeeBalanceOpen(true); setResultsOpen(false); setSelectedStudent(null); setStudentSearch(""); }} className="h-8 px-2 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-600 flex items-center gap-1" title="Send fee balance"><Wallet className="w-3.5 h-3.5" /><span className="hidden sm:inline">Fee balance</span></button>}
                             <div className="ml-auto hidden md:flex items-center gap-1.5 text-[10px] font-bold text-slate-500"><ShieldCheck className="w-4 h-4 text-emerald-600" /><span>{current.accountProvider === "platform_api" || current.accountProvider === "platform_qr" ? "Shared admin sender" : "School WhatsApp"}</span></div>
                         </header>
                         <div className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 space-y-2">
@@ -250,6 +272,7 @@ export default function WhatsAppInbox() {
                             {!loadingMessages && !messagesError && !messages.length && <div className="h-full flex items-center justify-center"><div className="rounded-xl bg-white/90 text-slate-600 text-xs text-center px-4 py-2 shadow-sm">New messages in this conversation will appear here.</div></div>}
                             {messages.map(m => <div key={m.id} className={`flex ${m.direction === "outbound" ? "justify-end" : "justify-start"}`}>
                                 <div className={`max-w-[86%] md:max-w-[72%] rounded-xl px-3 py-2 shadow-sm ${m.direction === "outbound" ? "bg-[#d9fdd3] rounded-tr-sm" : "bg-white rounded-tl-sm"}`}>
+                                    {current.isGroup && <p className={`text-[10px] font-bold mb-1 ${m.direction === "outbound" ? "text-emerald-800" : "text-indigo-700"}`}>{m.direction === "outbound" ? "You" : m.senderName || (m.senderJidAlt || m.senderJid ? `+${String(m.senderJidAlt || m.senderJid).split("@")[0].split(":")[0]}` : "Group participant")}</p>}
                                     <p className="text-sm text-slate-800 whitespace-pre-wrap break-words">{m.text || `[${m.messageType} message]`}</p>
                                     <div className="flex items-center justify-end gap-1 mt-1 text-[9px] text-slate-500"><span>{timeLabel(m.timestamp)}</span>{m.direction === "outbound" && (m.status === "failed" ? <span className="text-rose-600 font-bold">Failed</span> : m.status === "read" || m.status === "delivered" ? <CheckCheck className="w-3.5 h-3.5 text-sky-600" /> : m.status === "sent" ? <CheckCheck className="w-3.5 h-3.5" /> : <Clock3 className="w-3 h-3" />)}</div>
                                     {m.error && <p className="text-[10px] text-rose-600 mt-1">{m.error}</p>}
@@ -286,6 +309,24 @@ export default function WhatsAppInbox() {
                     <input value={contactNameDraft} onChange={e => setContactNameDraft(e.target.value)} placeholder="Contact name" className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-emerald-500" autoFocus />
                     <button type="submit" disabled={saveContact.isPending || !contactNameDraft.trim()} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm disabled:opacity-50">{saveContact.isPending ? "Saving…" : "Save contact"}</button>
                 </form>
+            </div>}
+
+            {feeBalanceOpen && current && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setFeeBalanceOpen(false); }}>
+                <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl p-5 sm:p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-black text-slate-900">Send fee balance</h2><p className="text-xs text-slate-500 mt-1">To {current.contactName || `+${current.phone}`}</p></div><button onClick={() => setFeeBalanceOpen(false)} className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center"><X className="w-5 h-5" /></button></div>
+                    <label className="block text-xs font-bold text-slate-600">Search student<input value={studentSearch} onChange={e => { setStudentSearch(e.target.value); setSelectedStudent(null); }} placeholder="Type a student name" className="mt-1.5 w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-normal focus:outline-none focus:border-emerald-500" /></label>
+                    {studentSearch.trim().length >= 2 && <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">{studentsLoading ? <p className="p-3 text-xs text-slate-400">Searching…</p> : students.length ? students.map((student: any) => <button key={student.id} onClick={() => { setSelectedStudent(student); setStudentSearch(student.name); }} className={`w-full text-left p-3 hover:bg-emerald-50 ${selectedStudent?.id === student.id ? "bg-emerald-50" : ""}`}><p className="text-sm font-bold text-slate-800">{student.name}</p><p className="text-[11px] text-slate-500">{student.meta || student.role}</p></button>) : <p className="p-3 text-xs text-slate-400">No student matches.</p>}</div>}
+                    {!selectedStudent && <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Choose the student whose current outstanding balance you want to send.</p>}
+                    {selectedStudent && feeBalanceLoading && <div className="rounded-xl border border-slate-200 p-4 text-sm text-slate-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-emerald-600" />Loading current fee balance…</div>}
+                    {selectedStudent && feeBalanceError && <p className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700">Could not load this balance. Confirm you have finance permission and this chat matches a saved parent or student phone.</p>}
+                    {selectedStudent && feeBalanceSummary && <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                        <div><p className="text-sm font-black text-slate-800">{feeBalanceSummary.studentName}</p><p className="text-xs text-slate-500">{[feeBalanceSummary.admissionNo, feeBalanceSummary.className].filter(Boolean).join(" · ") || "Student"}</p></div>
+                        <div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-white p-3"><p className="text-slate-500">Total billed</p><p className="font-bold text-slate-800">KES {Number(feeBalanceSummary.billed || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p></div><div className="rounded-lg bg-white p-3"><p className="text-slate-500">Payments recorded</p><p className="font-bold text-slate-800">KES {Number(feeBalanceSummary.paid || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p></div><div className="rounded-lg bg-white p-3"><p className="text-slate-500">Available fee credit</p><p className="font-bold text-slate-800">KES {Number(feeBalanceSummary.feeCredit || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p></div><div className="rounded-lg bg-emerald-50 p-3"><p className="text-emerald-700">Outstanding balance</p><p className="font-black text-emerald-800">KES {Number(feeBalanceSummary.balance || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p></div></div>
+                        <p className="text-[11px] text-slate-500">{feeBalanceSummary.outstandingInvoices || 0} outstanding invoice(s). The amount shown includes available fee credit.</p>
+                    </div>}
+                    <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">For privacy, only staff with finance permission can send this, and the chat number must match a parent or student phone saved for the selected student.</p>
+                    <button onClick={() => sendFeeBalance.mutate()} disabled={!selectedStudent || !feeBalanceSummary || feeBalanceLoading || sendFeeBalance.isPending} className="w-full h-11 rounded-xl bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50">{sendFeeBalance.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}Send fee balance in this chat</button>
+                </div>
             </div>}
 
             {resultsOpen && current && <div className="fixed inset-0 z-[80] bg-slate-950/50 p-3 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget) setResultsOpen(false); }}>
