@@ -4,7 +4,7 @@ export interface AdmissionView {
     id: string; name: string; firstName: string; lastName: string; gender: string; dob: string; classApplied: string; previousSchool: string;
     parentName: string; relation: string; phone: string; email: string; address: string; notes: string;
     appNo: string; date: any; status: string; source: string; document: string; documentName: string;
-    approval?: { by: string; title: string; signedAt: string }; studentId?: string; enrolledClass?: string;
+    approval?: { by: string; title: string; signedAt: string }; studentId?: string; provisionalStudentId?: string; enrolledClass?: string;
     [key: string]: any;
 }
 
@@ -23,6 +23,6 @@ export function normAdmission(a: any): AdmissionView {
         indexNumber: a.indexNumber || "", kcpeIndex: a.kcpeIndex || "", kcpeScore: a.kcpeScore || "", kcpeYear: a.kcpeYear || "", previousBoardRollNo: a.previousBoardRollNo || "",
         identificationMark: a.identificationMark || "", totalSiblings: a.totalSiblings || "", county: a.county || "",
         previousSchoolAddress: a.previousSchoolAddress || "", previousSchoolClass: a.previousSchoolClass || "", previousSchoolYear: a.previousSchoolYear || "", transportZone: a.transportZone || "", disease: a.disease || "",
-        approval: a.approval, studentId: a.studentId, enrolledClass: a.enrolledClass,
+        approval: a.approval, studentId: a.studentId, provisionalStudentId: a.provisionalStudentId, enrolledClass: a.enrolledClass,
     };
 }

@@ -44,6 +44,11 @@ export const getCommSettings = async (db: Db): Promise<any> => {
         // use its own Meta account or request the platform's shared account.
         if (wa) {
             merged.whatsappEnabled = typeof wa.enabled === 'boolean' ? wa.enabled : merged.whatsappEnabled;
+            if (typeof wa.automationEnabled === 'boolean') {
+                merged.whatsappAutomationEnabled = wa.automationEnabled;
+            } else if (wa.automationEnabled !== undefined && wa.automationEnabled !== null && wa.automationEnabled !== '') {
+                merged.whatsappAutomationEnabled = String(wa.automationEnabled).toLowerCase() === 'true';
+            }
             merged.whatsappApiKey = wa.accessToken || merged.whatsappApiKey;
             merged.whatsappPhoneNumberId = wa.phoneNumberId || merged.whatsappPhoneNumberId;
             merged.whatsappBusinessId = wa.businessId || merged.whatsappBusinessId;

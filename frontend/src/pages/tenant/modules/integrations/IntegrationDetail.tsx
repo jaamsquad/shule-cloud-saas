@@ -30,11 +30,11 @@ export default function IntegrationDetail() {
     const [showMasked, setShowMasked] = useState<Record<string, boolean>>({});
     const [testPhone, setTestPhone]   = useState("");
     const [testEmail, setTestEmail]   = useState("");
-    const [activeTab, setActiveTab]   = useState<"config" | "guide" | "webhook">(key === "whatsapp" ? "webhook" : "config");
+    const [activeTab, setActiveTab]   = useState<"config" | "guide" | "webhook">("config");
     const [loaded, setLoaded]         = useState(false);
 
     useEffect(() => {
-        setActiveTab(key === "whatsapp" ? "webhook" : "config");
+        setActiveTab("config");
     }, [key]);
 
     // SMS gateways share one priority order. Switching one ON while another is on asks what to do.
@@ -255,6 +255,21 @@ export default function IntegrationDetail() {
                 {/* ── CONFIG TAB ──────────────────────────────────────── */}
                 {activeTab === "config" && (
                     <div className="space-y-5">
+                        {intg.key === "whatsapp" && (
+                            <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-6">
+                                <div className="flex flex-wrap items-start justify-between gap-4">
+                                    <div className="max-w-2xl">
+                                        <h2 className="flex items-center gap-2 text-sm font-black text-gray-800"><MessageCircle className="h-4 w-4 text-emerald-600" /> WhatsApp automatic assistant</h2>
+                                        <p className="mt-2 text-xs leading-5 text-gray-600">Offer fee balance and statement replies, collect admission requests for staff review, and route result requests to the school inbox. Fee information is sent only when the WhatsApp number matches a saved student or guardian contact.</p>
+                                        <p className="mt-2 text-[11px] font-semibold text-emerald-800">Admission requests create a pending student and application with no class or portal access. Admissions staff review and enrol the student before activation.</p>
+                                    </div>
+                                    <button type="button" role="switch" aria-checked={config.automationEnabled === true || config.automationEnabled === "true"} onClick={() => updateField("automationEnabled", config.automationEnabled === true || config.automationEnabled === "true" ? "false" : "true")} className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${config.automationEnabled === true || config.automationEnabled === "true" ? "bg-emerald-600" : "bg-slate-300"}`} aria-label="Toggle WhatsApp automatic assistant">
+                                        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${config.automationEnabled === true || config.automationEnabled === "true" ? "left-6" : "left-1"}`} />
+                                    </button>
+                                </div>
+                                <p className="mt-3 text-[10px] font-black uppercase tracking-wide text-slate-500">{config.automationEnabled === true || config.automationEnabled === "true" ? "Assistant on · Save to apply" : "Assistant off · Save to apply"}</p>
+                            </div>
+                        )}
                         {/* Fields */}
                         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 sm:p-6">
                             <h2 className="text-sm font-black text-gray-800 mb-5">API Configuration</h2>

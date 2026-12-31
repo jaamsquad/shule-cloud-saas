@@ -193,6 +193,13 @@ export async function recordPlatformWhatsAppMessage(input: WhatsAppMessageInput)
             const contactName = await findWhatsAppContactName(db, input.phone);
             if (!contactName) continue;
             await recordWhatsAppMessage(db, { ...input, contactName });
+            void import('./automation.service').then(({ handleIncomingWhatsAppAutomation }) =>
+                handleIncomingWhatsAppAutomation({
+                    db, schoolId, phone: input.phone, text: input.text, messageId: input.messageId,
+                    accountProvider: input.accountProvider, accountId: input.accountId,
+                    chatJid: input.chatJid, chatJidAlt: input.chatJidAlt, isGroup: input.isGroup,
+                }),
+            ).catch(error => console.error('[WhatsApp automation] could not start platform QR inbound flow:', error?.message || error));
         } catch { /* one school with invalid configuration must not block the rest */ }
     }
 }

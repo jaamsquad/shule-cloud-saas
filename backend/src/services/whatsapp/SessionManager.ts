@@ -299,6 +299,19 @@ class WhatsAppSessionManager extends EventEmitter {
                             (inboxMessage as any).groupName = metadata?.subject || null;
                         }
                         await recordWhatsAppMessage(session.db, inboxMessage);
+                        if (schoolId !== 'platform' && !fromMe && !isGroup) {
+                            void import('./automation.service').then(({ handleIncomingWhatsAppAutomation }) =>
+                                handleIncomingWhatsAppAutomation({
+                                    db: session.db, schoolId,
+                                    phone: String(inboxMessage.phone), text: String(inboxMessage.text),
+                                    messageId: String(inboxMessage.messageId || ''),
+                                    accountProvider: inboxMessage.accountProvider,
+                                    accountId: inboxMessage.accountId,
+                                    chatJid: inboxMessage.chatJid,
+                                    chatJidAlt: inboxMessage.chatJidAlt,
+                                }),
+                            ).catch(error => logEvent(schoolId, 'error', { operation: 'whatsapp_automation', message: error?.message || String(error) }));
+                        }
                         if (schoolId === 'platform' && !fromMe) await recordPlatformWhatsAppMessage(inboxMessage);
                     })().catch((error: any) => logEvent(schoolId, 'error', { operation: 'persist_inbox_message', message: error?.message || String(error) }));
                     session.lastSeen = new Date();

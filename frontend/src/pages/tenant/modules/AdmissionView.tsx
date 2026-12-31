@@ -116,10 +116,18 @@ export default function AdmissionView() {
                 motherName: raw?.motherName || (rel === "mother" ? a.parentName : ""), motherNationalId: raw?.motherNationalId || (rel === "mother" ? raw?.parentNationalId : ""), motherPhone: raw?.motherPhone || (rel === "mother" ? a.phone : ""), motherEmail: raw?.motherEmail || (rel === "mother" ? a.email : ""), motherOccupation: raw?.motherOccupation || (rel === "mother" ? raw?.parentOccupation : ""), motherEducation: raw?.motherEducation || "", motherProfession: raw?.motherProfession || "", motherIncome: raw?.motherIncome || "",
                 guardianName: raw?.guardianName || (!rel || (rel !== "father" && rel !== "mother") ? a.parentName : ""), guardianRelation: raw?.guardianRelation || (!rel || (rel !== "father" && rel !== "mother") ? a.relation : ""), guardianNationalId: raw?.guardianNationalId || (!rel || (rel !== "father" && rel !== "mother") ? raw?.parentNationalId : ""), guardianPhone: raw?.guardianPhone || (!rel || (rel !== "father" && rel !== "mother") ? a.phone : ""), guardianEmail: raw?.guardianEmail || (!rel || (rel !== "father" && rel !== "mother") ? a.email : ""), guardianOccupation: raw?.guardianOccupation || (!rel || (rel !== "father" && rel !== "mother") ? raw?.parentOccupation : ""),
                 parents: raw?.parents || [], avatar: raw?.avatar || "",
+                status: "Active", admissionStatus: "Enrolled", isActive: true, active: true,
+                portalLoginEnabled: false, parentPortalLoginEnabled: false,
             };
             if (reg) { student.portalUsername = reg; student.portalPassword = `shule@${reg.replace(/[^a-zA-Z0-9]/g, "").toLowerCase()}`; student.credentialsGenerated = true; student.lastPasswordReset = new Date().toISOString(); }
-            const r = await api.post("/students", student);
-            const sid = String(r.data?._id || r.data?.data?._id || r.data?.insertedId || "");
+            let sid = "";
+            if (a.provisionalStudentId) {
+                sid = String(a.provisionalStudentId);
+                await api.patch(`/students/${sid}`, student);
+            } else {
+                const r = await api.post("/students", student);
+                sid = String(r.data?._id || r.data?.data?._id || r.data?.insertedId || r.data?.id || "");
+            }
             await api.patch(`/admissions/${id}`, { status: "Enrolled", studentId: sid, enrolledClass: link.studentClass, enrolledAt: new Date().toISOString() });
             return sid;
         },

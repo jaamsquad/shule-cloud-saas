@@ -156,6 +156,14 @@ async function processMetaWebhookEntries(entries: any[], webhookSchool?: Webhook
                         timestamp: message.timestamp, accountPhoneId: phoneNumberId,
                         accountProvider: tenant.provider, accountId: phoneNumberId,
                     });
+                    if (content.text && !String(message.from || '').endsWith('@g.us')) {
+                        void import('../services/whatsapp/automation.service').then(({ handleIncomingWhatsAppAutomation }) =>
+                            handleIncomingWhatsAppAutomation({
+                                db: tenant.db, schoolId: tenant.schoolId, phone: from, text: content.text,
+                                messageId: String(message.id || ''), accountProvider: tenant.provider, accountId: phoneNumberId,
+                            }),
+                        ).catch(error => console.error('[WhatsApp automation] could not start Meta inbound flow:', error?.message || error));
+                    }
                 }
             }
 
