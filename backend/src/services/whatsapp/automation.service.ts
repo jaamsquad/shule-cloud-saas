@@ -198,6 +198,7 @@ async function saveWhatsAppAdmission(db: Db, phone: string, draft: any) {
         guardianName: draft.parentName,
         guardianRelation: 'Parent/Guardian',
         guardianPhone: phone,
+        requestedClass: draft.classApplied || '',
         status: 'Pending Admission',
         admissionStatus: 'Pending',
         isActive: false,
@@ -222,7 +223,7 @@ async function saveWhatsAppAdmission(db: Db, phone: string, draft: any) {
         parentRelation: 'Parent/Guardian',
         parentPhone: phone,
         contactPhone: phone,
-        classApplied: '',
+        classApplied: draft.classApplied || '',
         status: 'Pending',
         source: 'whatsapp',
         provisionalStudentId: String(studentId),
@@ -316,10 +317,32 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
     }
     if (state === 'admission_previous_school') {
         const previousSchool = /^(none|skip|first school|n\/a)$/i.test(text) ? '' : clean(text, 140);
+        const classes = await input.db.collection<any>('v2_classes').find({ deletedAt: { $exists: false } }).project({ name: 1, levelName: 1 }).sort({ level: 1, name: 1 }).toArray().catch(() => []);
+        const legacyClasses = classes.length ? [] : await input.db.collection<any>('classes').find({}).project({ name: 1, levelName: 1 }).toArray().catch(() => []);
+        const classNames = [...new Set([...classes, ...legacyClasses].map((item: any) => clean(item.name || item.levelName, 80)).filter(Boolean))] as string[];
         const draft = { ...(current?.draft || {}), previousSchool };
+        await setSession(input.db, input.phone, 'admission_class', { draft });
+        const options = classNames.length ? `\n\nAvailable classes:\n${classNames.slice(0, 18).map(name => `- ${name}`).join('\n')}${classNames.length > 18 ? '\nReply with another class name from the school catalogue.' : ''}` : '';
+        await sendReply(input, `Which class is the student requesting to join? Reply with the class name.${options}`);
+        return;
+    }
+    if (state === 'admission_class') {
+        const requested = clean(text, 80);
+        const classes = await input.db.collection<any>('v2_classes').find({ deletedAt: { $exists: false } }).project({ name: 1, levelName: 1 }).toArray().catch(() => []);
+        const legacyClasses = classes.length ? [] : await input.db.collection<any>('classes').find({}).project({ name: 1, levelName: 1 }).toArray().catch(() => []);
+        const classNames = [...new Set([...classes, ...legacyClasses].map((item: any) => clean(item.name || item.levelName, 80)).filter(Boolean))] as string[];
+        const classApplied = classNames.length
+            ? classNames.find(name => name.toLowerCase() === requested.toLowerCase())
+            : requested;
+        if (!classApplied) {
+            const options = classNames.length ? ` Available classes: ${classNames.slice(0, 12).join(', ')}.` : '';
+            await sendReply(input, `Please reply with a class name from the school list.${options}`);
+            return;
+        }
+        const draft = { ...(current?.draft || {}), classApplied };
         const saved = await saveWhatsAppAdmission(input.db, input.phone, draft);
         await setSession(input.db, input.phone, 'admission_submitted', { draft: null, applicationNo: saved.applicationNo, studentId: saved.studentId, studentName: draft.studentName, handoffAt: new Date() });
-        await sendReply(input, `Thank you, ${draft.parentName}. The school has received ${draft.studentName}’s admission request. Application reference: ${saved.applicationNo}. The record is pending school review; no class or portal access has been assigned. The admissions team will contact you here. Type MENU for other services.`);
+        await sendReply(input, `Thank you, ${draft.parentName}. The school has received ${draft.studentName}’s admission request for ${classApplied}. Application reference: ${saved.applicationNo}. The request is pending school review; the requested class is recorded for review, but the student has not been assigned to a class or activated. The admissions team will contact you here. Type MENU for other services.`);
         return;
     }
 

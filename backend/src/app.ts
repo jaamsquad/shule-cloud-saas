@@ -14,6 +14,7 @@ import ownerRoutes from './routes/owner.routes';
 import { ownerBusinessRouter, publicDocsRouter } from './routes/business.routes';
 import ownerLibraryRoutes from './routes/ownerLibrary.routes';
 import academicsRoutes from './routes/academics.routes';
+import admissionOfferRoutes from './routes/admissionOffer.routes';
 import organizationRoutes from './routes/organization.routes';
 import analyticsRoutes from './routes/analytics.routes';
 import examPublishRoutes from './routes/examPublish.routes';
@@ -404,6 +405,7 @@ app.use('/api/v1', appGate);   // apps the owner switched off for a school
 
 // API Routes
 app.use('/api/v1', academicsRoutes);
+app.use('/api/v1', admissionOfferRoutes);
 app.use('/api/v1', analyticsRoutes);
 app.use('/api/v1', dashboardsRoutes);   // dashboard switcher: 8-4-4 exam overview, teacher subject classes
 app.use('/api/v1', curriculumCatalogRoutes);   // Subjects we offer, CBE pathways, CBC learning areas

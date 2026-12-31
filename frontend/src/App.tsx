@@ -425,6 +425,7 @@ import { RequestsDashboard, MyRequests, InboxNew, PendingApprovals, ApprovedRequ
 import StaffRoles from "./pages/tenant/modules/roles/StaffRoles";
 import AttendanceScanner from "./pages/tenant/modules/AttendanceScanner";
 import PublicApplication from "./pages/public/PublicApplication";
+import PublicAdmissionOffer from "./pages/public/PublicAdmissionOffer";
 import MealService from "./pages/tenant/modules/cafeteria/MealService";
 import MealHistory from "./pages/tenant/modules/cafeteria/MealHistory";
 import MissedMeals from "./pages/tenant/modules/cafeteria/MissedMeals";
@@ -516,6 +517,7 @@ const App = () => {
             {/* 1. PUBLIC WEBSITE */}
             <Route path="/" element={<Landing />} />
             <Route path="/application" element={<PublicApplication />} />
+            <Route path="/:school/admission-offer/:token" element={<PublicAdmissionOffer />} />
             <Route path="/survey/:subdomain/:surveyId" element={<PublicSurvey />} />
             <Route path="/features" element={<Features />} />
             <Route path="/about" element={<About />} />

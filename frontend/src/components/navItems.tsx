@@ -89,9 +89,35 @@ export const navItems: NavItem[] = [
       { label: "Add New Parent", path: "/parents/new" },
       { label: "Parent Login", path: "/students/parent-login" },
   ] },
-  { label: "Portal Requests", icon: ClipboardList, moduleKey: "students", children: [
+  { label: "Portal Requests", icon: ClipboardList, moduleKey: "students", parentSection: "People & Support", children: [
       { label: "Academic Requisitions", path: "/admin/requisitions" },
       { label: "Clearance Requests", path: "/admin/clearance" },
+  ] },
+  { label: "Requests", icon: ClipboardList, moduleKey: "employees", parentSection: "People & Support", children: [
+      { label: "Dashboard", path: "/requests" },
+      { label: "Create Request", path: "/requests/new" },
+      { label: "My Requests", path: "/requests/mine" },
+      { label: "New Requests", path: "/requests/inbox" },
+      { label: "Pending Approvals", path: "/requests/pending" },
+      { label: "Approved", path: "/requests/approved" },
+      { label: "Rejected", path: "/requests/rejected" },
+      { label: "Purchase Requests", path: "/requests/purchases" },
+      { label: "Expense Requests", path: "/requests/expenses" },
+      { label: "All Requests", path: "/requests/all" },
+      { label: "Completed", path: "/requests/completed" },
+      { label: "Request Settings", path: "/requests/settings" },
+  ] },
+  { label: "Behaviour & Skills", icon: Eye, moduleKey: "behaviour", parentSection: "People & Support", children: [
+      { label: "Rate Behaviours", path: "/behaviour/rate" },
+      { label: "Rate Skills", path: "/skills/rate" },
+      { label: "Observation Diary", path: "/behaviour/observations" },
+      { label: "Affective Report", path: "/behaviour/reports/affective" },
+      { label: "Psychomotor Report", path: "/behaviour/reports/psychomotor" }
+  ] },
+  { label: "Certificates", icon: Award, moduleKey: "certificates", parentSection: "People & Support", children: [
+      { label: "Generate Certificate", path: "/certificates/generate" },
+      { label: "Saved Certificates", path: "/certificates/saved" },
+      { label: "Certificate Templates", path: "/certificates/templates" }
   ] },
   { label: "Departments", icon: Building2, moduleKey: "employees", children: [
       { label: "Department Management", path: "/departments" },
@@ -128,20 +154,6 @@ export const navItems: NavItem[] = [
       { label: "Performance", path: "/tsc/performance" },
       { label: "TA Reports", path: "/tsc/reports" },
       { label: "TA Settings", path: "/tsc/settings" },
-  ] },
-  { label: "Requests", icon: ClipboardList, moduleKey: "employees", children: [
-      { label: "Dashboard", path: "/requests" },
-      { label: "Create Request", path: "/requests/new" },
-      { label: "My Requests", path: "/requests/mine" },
-      { label: "New Requests", path: "/requests/inbox" },
-      { label: "Pending Approvals", path: "/requests/pending" },
-      { label: "Approved", path: "/requests/approved" },
-      { label: "Rejected", path: "/requests/rejected" },
-      { label: "Purchase Requests", path: "/requests/purchases" },
-      { label: "Expense Requests", path: "/requests/expenses" },
-      { label: "All Requests", path: "/requests/all" },
-      { label: "Completed", path: "/requests/completed" },
-      { label: "Request Settings", path: "/requests/settings" },
   ] },
   // { label: "Accounts", icon: Wallet, moduleKey: "accounts", children: [
   //     { label: "Chart Of Account", path: "/accounts/chart" },
@@ -237,7 +249,7 @@ export const navItems: NavItem[] = [
       { label: "Students Attendance Report", path: "/attendance/reports/students" },
       { label: "Employees Attendance Report", path: "/attendance/reports/employees" },
   ] },
-  { label: "Cafeteria", icon: Utensils, moduleKey: "cafeteria", children: [
+  { label: "Cafeteria", icon: Utensils, moduleKey: "cafeteria", parentSection: "Campus Services", children: [
       { label: "Meal Service (Kitchen)", path: "/cafeteria/meal-service" },
       { label: "Weekly Meal Menu", path: "/cafeteria/menu" },
       { label: "Meal History", path: "/cafeteria/meal-history" },
@@ -246,7 +258,15 @@ export const navItems: NavItem[] = [
       { label: "Canteen Transactions", path: "/canteen/transactions" },
       { label: "Canteen Settings", path: "/canteen/settings" },
   ] },
-  { label: "Sports", icon: Trophy, moduleKey: "sports", children: [
+  { label: "Point of Sale", icon: ShoppingCart, moduleKey: "pos", parentSection: "Campus Services", children: [
+      { label: "Store Analytics", path: "/pos-admin/analytics" },
+      { label: "Product Categories", path: "/pos-admin/categories" },
+      { label: "Product Tax", path: "/pos-admin/tax" },
+      { label: "Products", path: "/pos-admin/products" },
+      { label: "New Order", path: "/pos-admin/new-order" },
+      { label: "All Orders", path: "/pos-admin/orders" },
+  ] },
+  { label: "Sports", icon: Trophy, moduleKey: "sports", parentSection: "Student Activities", children: [
       { label: "Sports Dashboard", path: "/sports" },
       { label: "Sports Setup", path: "/sports/setup" },
       { label: "Participants", path: "/sports/participants" },
@@ -254,7 +274,7 @@ export const navItems: NavItem[] = [
       { label: "Performance & Awards", path: "/sports/performance" },
       { label: "Sports Reports", path: "/sports/reports" },
   ] },
-  { label: "Trips & Excursions", icon: MapPin, moduleKey: "trips", children: [
+  { label: "Trips & Excursions", icon: MapPin, moduleKey: "trips", parentSection: "Student Activities", children: [
       { label: "Trips Dashboard", path: "/trips" },
       { label: "Create / Manage Trips", path: "/trips/manage" },
       { label: "Participants", path: "/trips/participants" },
@@ -325,14 +345,6 @@ export const navItems: NavItem[] = [
       { label: "Settings", path: "/cbc/settings" },
   ] },
   // { label: "Homework", icon: Pencil, path: "/homework", moduleKey: "homework" },
-  { label: "Behaviour & Skills", icon: Eye, moduleKey: "behaviour", children: [
-      { label: "Rate Behaviours", path: "/behaviour/rate" },
-      { label: "Rate Skills", path: "/skills/rate" },
-      { label: "Observation Diary", path: "/behaviour/observations" },
-      { label: "Affective Report", path: "/behaviour/reports/affective" },
-      { label: "Psychomotor Report", path: "/behaviour/reports/psychomotor" }
-  ] },
-  
   { label: "Hostel", icon: Building2, moduleKey: "hostel", children: [
       { label: "Dashboard", path: "/hostel/dashboard" },
       { label: "Rooms & Blocks", path: "/hostel/rooms" },
@@ -352,15 +364,6 @@ export const navItems: NavItem[] = [
       { label: "Members", path: "/library/members" },
       { label: "Reports", path: "/library/reports" },
   ] },
-  { label: "Point of Sale", icon: ShoppingCart, moduleKey: "pos", children: [
-      { label: "Store Analytics", path: "/pos-admin/analytics" },
-      { label: "Product Categories", path: "/pos-admin/categories" },
-      { label: "Product Tax", path: "/pos-admin/tax" },
-      { label: "Products", path: "/pos-admin/products" },
-      { label: "New Order", path: "/pos-admin/new-order" },
-      { label: "All Orders", path: "/pos-admin/orders" },
-  ] },
-  
   { label: "Live Class & LMS", icon: Video, moduleKey: "live_class", children: [
       { label: "Live Classes", path: "/live-classes" },
       { label: "Live Class Settings", path: "/live-classes/settings" },
@@ -420,11 +423,6 @@ export const navItems: NavItem[] = [
       // { label: "Report Notifications", path: "/communications/notifications" },
       // { label: "Communication Settings", path: "/communications/preferences" },
       // { label: "Gateway Settings", path: "/integrations" },
-  ] },
-  { label: "Certificates", icon: Award, moduleKey: "certificates", children: [
-      { label: "Generate Certificate", path: "/certificates/generate" },
-      { label: "Saved Certificates", path: "/certificates/saved" },
-      { label: "Certificate Templates", path: "/certificates/templates" }
   ] },
   { label: "General Settings", icon: Settings, moduleKey: "settings", children: [
       { label: "Institute Profile", path: "/settings/profile" },

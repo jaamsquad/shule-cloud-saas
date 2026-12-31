@@ -56,10 +56,27 @@ export default function AdmissionView() {
         if (!sign.by.trim() || !sign.confirm) { toast.error("Enter your name and tick the confirmation to sign."); return; }
         await patch.mutateAsync({ status: "Approved", approval: { by: sign.by.trim(), title: sign.title, signedAt: new Date().toISOString() } });
         toast.success("Approved and signed");
+        if (String(a.source || "").toLowerCase() === "whatsapp") {
+            try {
+                const result = (await api.post(`/admissions/${id}/offer-notification`)).data;
+                if (result?.sent) toast.success("Admission number and offer letter link sent on WhatsApp");
+                else toast.error(result?.message || "WhatsApp offer could not be sent. Retry from this admission record.");
+            } catch (error: any) {
+                toast.error(error.response?.data?.message || "WhatsApp offer could not be sent. Retry from this admission record.");
+            }
+        }
         setSignOpen(false);
         setEnroll(e => ({ ...e, cls: resolveClass(a.classApplied)?.studentClass || e.cls }));
         setEnrollOpen(true);     // ask straight away whether to turn the applicant into a student
     };
+
+    const offerNotification = useMutation({
+        mutationFn: async () => (await api.post(`/admissions/${id}/offer-notification`)).data,
+        onSuccess: result => result?.sent
+            ? toast.success("Admission number and offer letter link sent on WhatsApp")
+            : toast.error(result?.message || "The WhatsApp offer message could not be sent. You can retry here."),
+        onError: (e: any) => toast.error(e.response?.data?.message || "The WhatsApp offer message could not be sent"),
+    });
 
     const printLetter = (cls?: string) => {
         if (!a) return;
@@ -96,7 +113,7 @@ export default function AdmissionView() {
 
     const convert = useMutation({
         mutationFn: async () => {
-            if (!a) return "";
+            if (!a) return { sid: "", sentOffer: null };
             const link = resolveClass(enroll.cls);
             if (!link) throw new Error("Choose the class to enrol the student in.");
             const reg = enroll.reg.trim();
@@ -129,11 +146,17 @@ export default function AdmissionView() {
                 sid = String(r.data?._id || r.data?.data?._id || r.data?.insertedId || r.data?.id || "");
             }
             await api.patch(`/admissions/${id}`, { status: "Enrolled", studentId: sid, enrolledClass: link.studentClass, enrolledAt: new Date().toISOString() });
-            return sid;
+            let sentOffer: any = null;
+            if (String(a.source || "").toLowerCase() === "whatsapp") {
+                try { sentOffer = (await api.post(`/admissions/${id}/offer-notification`)).data; }
+                catch (error: any) { sentOffer = { sent: false, message: error.response?.data?.message || error.message || "WhatsApp offer message could not be sent" }; }
+            }
+            return { sid, sentOffer };
         },
-        onSuccess: sid => {
+        onSuccess: ({ sid, sentOffer }) => {
             refresh(); qc.invalidateQueries({ queryKey: ["students"] });
             toast.success("Enrolled — the student now appears in All Students.");
+            if (sentOffer && !sentOffer.sent) toast.error(`${sentOffer.message || "WhatsApp offer message could not be sent"}. Retry from this admission record.`);
             setEnrollOpen(false);
             if (enroll.letter) printLetter(enroll.cls);
             if (sid) navigate(`/students/report/${sid}`);
@@ -178,6 +201,7 @@ export default function AdmissionView() {
                         {!approved && !enrolled && !closed && <button onClick={() => { setSign(s => ({ ...s, by: s.by || me?.name || "" })); setSignOpen(true); }} className="h-11 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs uppercase tracking-widest flex items-center gap-2"><ShieldCheck className="w-4 h-4" /> Approve &amp; sign</button>}
                         {!enrolled && !closed && !approved && <button onClick={() => patch.mutate({ status: "Rejected" }, { onSuccess: () => toast.success("Application rejected") })} className="h-11 px-5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 font-black text-xs uppercase tracking-widest flex items-center gap-2"><X className="w-4 h-4" /> Reject</button>}
                         {approved && <button onClick={() => { setEnroll(e => ({ ...e, cls: resolveClass(a.classApplied)?.studentClass || e.cls })); setEnrollOpen(true); }} className="h-11 px-5 rounded-xl bg-[#5C67F2] hover:bg-[#4a54c4] text-white font-black text-xs uppercase tracking-widest flex items-center gap-2"><UserPlus className="w-4 h-4" /> Convert to student</button>}
+                        {(approved || enrolled) && String(a.source || "").toLowerCase() === "whatsapp" && <button disabled={offerNotification.isPending} onClick={() => offerNotification.mutate()} className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs uppercase tracking-widest flex items-center gap-2"><Mail className="w-4 h-4" /> {offerNotification.isPending ? "Sending offer…" : "Send WhatsApp offer"}</button>}
                         {(approved || enrolled) && <button onClick={() => printLetter()} className="h-11 px-5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-black text-xs uppercase tracking-widest flex items-center gap-2"><Printer className="w-4 h-4" /> Admission letter</button>}
                         {enrolled && a.studentId && <button onClick={() => navigate(`/students/report/${a.studentId}`)} className="h-11 px-5 rounded-xl bg-indigo-50 text-indigo-700 font-black text-xs uppercase tracking-widest flex items-center gap-2"><GraduationCap className="w-4 h-4" /> Open student</button>}
                     </div>

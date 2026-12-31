@@ -27,7 +27,7 @@ import { useAppAccess } from "@/lib/useAppAccess";
 export default function AppSidebar() {
   const location = useLocation();
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
-  const [expandedSections, setExpandedSections] = useState<string[]>(["School Finance"]);
+  const [expandedSections, setExpandedSections] = useState<string[]>([]);
   const perms = usePermissions();
   const access = useAppAccess();
   const words = useTerminology();   // Subjects / Exams follow the enabled curriculum (e.g. Learning Areas / Assessments)
@@ -144,6 +144,10 @@ export default function AppSidebar() {
               const isExpanded = expandedGroups.includes(item.label);
               const planLocked = isPlanLocked(item.moduleKey);
               const section = item.parentSection;
+              const SectionIcon = section === "School Finance" ? Wallet
+                : section === "Campus Services" ? Utensils
+                : section === "Student Activities" ? Trophy
+                : UserCheck;
               const sectionExpanded = section ? expandedSections.includes(section) : true;
               const showSectionHeader = Boolean(section && visibleNavItems.findIndex(navItem => navItem.parentSection === section) === index);
               const sectionActive = section ? visibleNavItems.some(navItem => navItem.parentSection === section && (navItem.children?.some(child => location.pathname === child.path || location.pathname.startsWith(child.path || "")) || location.pathname === groupOverviewPath(navItem.label))) : false;
@@ -159,7 +163,7 @@ export default function AppSidebar() {
                   <Fragment key={item.label}>
                   {showSectionHeader && <li className="relative">
                     <button type="button" onClick={() => toggleSection(section!)} aria-expanded={sectionExpanded} className={`w-full flex items-center justify-between px-3 py-3 rounded-lg transition-colors ${sectionActive ? "bg-gray-100 text-gray-800" : isDark ? "hover:bg-gray-800 text-gray-400" : "hover:bg-gray-50 text-gray-600"}`}>
-                      <span className="flex items-center gap-4 flex-1 text-left"><Wallet className="w-[18px] h-[18px] text-gray-500" strokeWidth={1.5} /><span className="text-[13px] font-semibold">{section}</span></span>
+                    <span className="flex items-center gap-4 flex-1 text-left"><SectionIcon className="w-[18px] h-[18px] text-gray-500" strokeWidth={1.5} /><span className="text-[13px] font-semibold">{section}</span></span>
                       <span className="px-2 -mr-1 text-lg font-light leading-none">{sectionExpanded ? "-" : "+"}</span>
                     </button>
                   </li>}
@@ -185,7 +189,7 @@ export default function AppSidebar() {
                 <Fragment key={item.label}>
                 {showSectionHeader && <li className="relative">
                   <button type="button" onClick={() => toggleSection(section!)} aria-expanded={sectionExpanded} className={`w-full flex items-center justify-between px-3 py-3 rounded-lg transition-colors ${sectionActive ? `${activeBg} text-white shadow-sm` : isDark ? "hover:bg-gray-800 text-gray-400" : "hover:bg-gray-50 text-gray-600"}`}>
-                    <span className="flex items-center gap-4 flex-1 text-left"><Wallet className={`w-[18px] h-[18px] ${sectionActive ? "text-white" : "text-gray-500"}`} strokeWidth={1.5} /><span className={`text-[13px] ${sectionActive ? "font-bold" : "font-semibold"}`}>{section}</span></span>
+                    <span className="flex items-center gap-4 flex-1 text-left"><SectionIcon className={`w-[18px] h-[18px] ${sectionActive ? "text-white" : "text-gray-500"}`} strokeWidth={1.5} /><span className={`text-[13px] ${sectionActive ? "font-bold" : "font-semibold"}`}>{section}</span></span>
                     <span className={`px-2 -mr-1 text-lg font-light leading-none ${sectionActive ? "text-white/80" : "text-gray-400"}`}>{sectionExpanded ? "-" : "+"}</span>
                   </button>
                 </li>}

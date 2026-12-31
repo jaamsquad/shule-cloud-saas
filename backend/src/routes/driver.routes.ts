@@ -508,11 +508,29 @@ const ONLINE_WINDOW_MS = 2 * 60 * 1000; // 2 minutes
 router.get('/transport/live/buses', async (req: Request, res: Response) => {
     try {
         const database = db(req);
-        const [positions, zones, staff, students] = await Promise.all([
-            database.collection('bus_positions').find({}).toArray().catch(() => []),
-            database.collection('transport_zones').find({}).toArray().catch(() => []),
-            database.collection('staff').find({}).toArray().catch(() => []),
-            database.collection('students').find({ transportZone: { $nin: [null, ''] } }).toArray().catch(() => []),
+        // Load routes first so the follow-up lookups only fetch fields/records
+        // needed for this dashboard snapshot.
+        const zones = await database.collection('transport_zones').find({}, { projection: {
+            name: 1, routeName: 1, busReg: 1, busNumber: 1, busName: 1, busNo: 1,
+            driverId: 1, coDriverId: 1, driver: 1, driverPhone: 1, coDriver: 1, stops: 1,
+        } }).toArray().catch(() => []);
+        const driverNames = [...new Set(zones.flatMap((zone: any) => [zone.driver, zone.coDriver]).filter((value: any) => typeof value === 'string' && value.trim()).map((value: string) => value.trim()))];
+        const driverIds = [...new Set(zones.flatMap((zone: any) => [zone.driverId, zone.coDriverId]).filter(Boolean).map(String))];
+        const objectDriverIds = driverIds.filter(ObjectId.isValid).map((value) => new ObjectId(value));
+        const staffFilters: any[] = [];
+        if (objectDriverIds.length) staffFilters.push({ _id: { $in: objectDriverIds } });
+        if (driverNames.length) staffFilters.push({ employeeName: { $in: driverNames } }, { name: { $in: driverNames } });
+        const [positions, staff, studentCounts] = await Promise.all([
+            database.collection('bus_positions').find({}, { projection: {
+                busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1,
+            } }).toArray().catch(() => []),
+            staffFilters.length ? database.collection('staff').find({ $or: staffFilters }, { projection: {
+                employeeName: 1, name: 1, firstName: 1, lastName: 1, phone: 1, photo: 1, avatar: 1, staffPhoto: 1,
+            } }).toArray().catch(() => []) : Promise.resolve([]),
+            database.collection('students').aggregate([
+                { $match: { transportZone: { $nin: [null, ''] } } },
+                { $group: { _id: { $toLower: '$transportZone' }, count: { $sum: 1 } } },
+            ]).toArray().catch(() => []),
         ]);
         const now = Date.now();
         const nrm = (v: any) => String(v || '').toLowerCase().trim();
@@ -527,7 +545,7 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
         positions.forEach((p: any) => { posByBus[String(p.busId)] = p; });
         // Students-per-zone so the card can show how many each driver delivers to.
         const studentsByZone: Record<string, number> = {};
-        students.forEach((s: any) => { const z = nrm(s.transportZone); if (z) studentsByZone[z] = (studentsByZone[z] || 0) + 1; });
+        studentCounts.forEach((row: any) => { const zoneName = nrm(row._id); if (zoneName) studentsByZone[zoneName] = Number(row.count) || 0; });
 
         // One row per transport zone (= a bus/route). Attach live position if any.
         const rows = zones.map((z: any) => {
