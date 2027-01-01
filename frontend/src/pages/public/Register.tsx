@@ -7,8 +7,21 @@ import api from "@/lib/api";
 import "./marketing-visual.css";
 
 type Step = "form" | "otp" | "waiting";
-type PlanOption = { id: string; name: string; price: number; billingCycle: string; description?: string };
+type PlanOption = { id: string; name: string; price: number; billingCycle: string; maxStudents: number | null; description?: string };
+type SubdomainAvailability = "checking" | "available" | "taken" | "unknown";
 const counties = ["Mombasa", "Kwale", "Kilifi", "Tana River", "Lamu", "Taita-Taveta", "Garissa", "Wajir", "Mandera", "Marsabit", "Isiolo", "Meru", "Tharaka-Nithi", "Embu", "Kitui", "Machakos", "Makueni", "Nyandarua", "Nyeri", "Kirinyaga", "Murang'a", "Kiambu", "Turkana", "West Pokot", "Samburu", "Trans Nzoia", "Uasin Gishu", "Elgeyo-Marakwet", "Nandi", "Baringo", "Laikipia", "Nakuru", "Narok", "Kajiado", "Kericho", "Bomet", "Kakamega", "Vihiga", "Bungoma", "Busia", "Siaya", "Kisumu", "Homa Bay", "Migori", "Kisii", "Nyamira", "Nairobi"];
+
+function suggestSubdomains(schoolName: string): string[] {
+  const base = schoolName
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "school";
+  const suffixes = base.endsWith("-school") ? ["", "-kenya", "-campus"] : ["", "-school", "-campus"];
+  return [...new Set(suffixes.map((suffix) => `${base.slice(0, 63 - suffix.length).replace(/-+$/g, "")}${suffix}`))].slice(0, 3);
+}
 
 type RegistrationOption = { value: string; label: string; description?: string; group?: string; disabled?: boolean; icon?: LucideIcon };
 
@@ -87,6 +100,7 @@ export default function Register() {
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansLoadError, setPlansLoadError] = useState(false);
   const [plansReload, setPlansReload] = useState(0);
+  const [subdomainAvailability, setSubdomainAvailability] = useState<Record<string, SubdomainAvailability>>({});
 
   const [formData, setFormData] = useState({
     joinAs: "School",
@@ -132,6 +146,7 @@ export default function Register() {
             name: String(plan?.name || "School plan"),
             price: Number(plan?.price ?? plan?.priceMonthly ?? 0) || 0,
             billingCycle: String(plan?.billingCycle || "monthly"),
+            maxStudents: plan?.maxStudents == null || plan?.maxStudents === "" ? null : Number(plan.maxStudents),
             description: String(plan?.description || ""),
           }))
           .filter((plan: PlanOption) => Boolean(plan.id));
@@ -141,6 +156,30 @@ export default function Register() {
       .finally(() => { if (active) setPlansLoading(false); });
     return () => { active = false; };
   }, [plansReload]);
+
+  const subdomainSuggestions = suggestSubdomains(formData.schoolName);
+  useEffect(() => {
+    const suggestions = suggestSubdomains(formData.schoolName);
+    if (!suggestions.length || !formData.schoolName.trim()) {
+      setSubdomainAvailability({});
+      return;
+    }
+    let active = true;
+    setSubdomainAvailability(Object.fromEntries(suggestions.map((candidate) => [candidate, "checking" as const])));
+    const timer = window.setTimeout(() => {
+      Promise.all(suggestions.map(async (candidate) => {
+        try {
+          const response = await api.get("/onboard/check-subdomain", { params: { subdomain: candidate } });
+          return [candidate, response.data?.available ? "available" : "taken"] as const;
+        } catch {
+          return [candidate, "unknown"] as const;
+        }
+      })).then((results) => {
+        if (active) setSubdomainAvailability(Object.fromEntries(results));
+      });
+    }, 350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [formData.schoolName]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { id, value } = e.target;
@@ -320,6 +359,32 @@ export default function Register() {
                   <div className="sc-register-fields-grid">
                     <RegistrationInput id="schoolName" label="School Name" placeholder="Enter School Name" value={formData.schoolName} onChange={handleChange} required />
                     <RegistrationInput id="subdomain" label="School Subdomain" placeholder="Choose a school URL" value={formData.subdomain} onChange={handleChange} required />
+                    {formData.schoolName.trim() && (
+                      <div className="space-y-2" style={{ gridColumn: "1 / -1" }}>
+                        <p className="text-[11px] font-semibold text-slate-600">Choose the school address that fits best, or keep editing the field above.</p>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {subdomainSuggestions.map((candidate) => {
+                            const availability = subdomainAvailability[candidate] || "checking";
+                            const selected = formData.subdomain === candidate;
+                            return (
+                              <button
+                                key={candidate}
+                                type="button"
+                                disabled={availability === "taken"}
+                                aria-pressed={selected}
+                                onClick={() => setFormData((prev) => ({ ...prev, subdomain: candidate }))}
+                                className={`min-w-0 rounded-lg border px-3 py-2 text-left transition-colors ${selected ? "border-[#5C67F2] bg-indigo-50" : "border-slate-200 bg-white hover:border-indigo-300"} disabled:cursor-not-allowed disabled:opacity-50`}
+                              >
+                                <span className="block truncate text-xs font-bold text-slate-700">{candidate}.shulecloud.com</span>
+                                <span className={`mt-1 block text-[10px] ${availability === "available" ? "text-emerald-600" : availability === "taken" ? "text-rose-500" : "text-slate-400"}`}>
+                                  {availability === "available" ? "Available" : availability === "taken" ? "Already in use" : availability === "checking" ? "Checking availability…" : "Availability unknown"}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <RegistrationInput id="schoolEmail" label="School Email" placeholder="Valid email only" value={formData.schoolEmail} onChange={handleChange} type="email" required />
                     <RegistrationInput id="schoolPhone" label="School Mobile No." placeholder="Eg 0721000111" value={formData.schoolPhone} onChange={handleChange} type="tel" required />
                     <label className="sc-register-field" style={{ gridColumn: "1 / -1" }}>
@@ -420,7 +485,11 @@ export default function Register() {
                         searchPlaceholder="Search packages..."
                         onChange={(value) => handleSelectChange("planId", value)}
                         emptyMessage={plansLoading ? "Loading owner-created plans…" : plansLoadError ? "Plans could not be loaded. Refresh this page and try again." : "No active plans are available yet."}
-                        options={plans.map((plan) => ({ value: plan.id, label: `${plan.name} — ${plan.price ? `KES ${plan.price.toLocaleString()} / ${plan.billingCycle}` : "Free package"}`, group: "Owner-created packages" }))}
+                        options={plans.map((plan) => ({
+                          value: plan.id,
+                          label: `${plan.name} — ${plan.price ? `KES ${plan.price.toLocaleString()} / ${plan.billingCycle}` : "Free package"} · ${plan.maxStudents != null ? `Up to ${plan.maxStudents.toLocaleString()} students` : "Unlimited students"}`,
+                          group: "Owner-created packages",
+                        }))}
                       />
                       <div className="sc-register-field__hint-row">
                         <span>{plansLoading ? "Loading packages created by the owner…" : plansLoadError ? "Packages are temporarily unavailable. You can continue without choosing one." : plans.length ? "Optional — choose a package or continue without one." : "No active packages yet. You can continue without choosing one."}</span>

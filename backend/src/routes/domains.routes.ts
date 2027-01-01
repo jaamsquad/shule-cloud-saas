@@ -1,5 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { addDomain, removeDomain, getDomainStatus, recheckDomain, dnsInstructions, getDomainHistory, DomainServiceError } from '../services/domains.service';
+import { randomBytes } from 'crypto';
+import { ObjectId } from 'mongodb';
+import { getMetaDb } from '../lib/mongodb';
+import { addDomain, removeDomain, getDomainStatus, refreshDomainStatus, recheckDomain, dnsInstructions, getDomainHistory, DomainServiceError } from '../services/domains.service';
+import { cloudflareAuthorizationUrl, configureCloudflareDns, exchangeCloudflareAuthorizationCode, isCloudflareDnsOAuthConfigured } from '../services/cloudflareDnsOAuth.service';
 import { isAdminRole } from '../lib/examWindow';
 
 const router = Router();
@@ -55,7 +59,7 @@ const sendError = (res: Response, error: any) => {
 
 router.get('/domains/status', async (req, res) => {
     const tenantId = requireTenantAdmin(req, res); if (!tenantId) return;
-    try { return res.json(await getDomainStatus(tenantId)); }
+    try { return res.json(await refreshDomainStatus(tenantId)); }
     catch (error: any) { return sendError(res, error); }
 });
 
@@ -89,6 +93,93 @@ router.post('/domains/recheck', rateLimit(12, 60_000), async (req, res) => {
     const tenantId = requireTenantAdmin(req, res); if (!tenantId) return;
     try { return res.json(await recheckDomain(tenantId, ctxOf(req))); }
     catch (error: any) { return sendError(res, error); }
+});
+
+router.post('/domains/cloudflare/connect', rateLimit(5, 60_000), async (req, res) => {
+    const tenantId = requireTenantAdmin(req, res); if (!tenantId) return;
+    if (!isCloudflareDnsOAuthConfigured()) return res.status(503).json({ message: 'Automatic Cloudflare DNS setup is not configured on this server yet.' });
+    try {
+        const tenant = await getMetaDb().collection('Tenant').findOne({ _id: new ObjectId(tenantId) });
+        if (!tenant?.customDomain) return res.status(400).json({ message: 'Add a custom domain before connecting Cloudflare DNS.' });
+        const state = randomBytes(32).toString('hex');
+        const root = String(process.env.SAAS_ROOT_DOMAIN || 'shulecloud.com').trim().toLowerCase();
+        const requestOrigin = String(req.headers.origin || '').trim();
+        let returnOrigin = '';
+        try {
+            const parsed = new URL(requestOrigin);
+            const host = parsed.hostname.toLowerCase();
+            if (host === root || host.endsWith(`.${root}`) || host === String(tenant.customDomain).toLowerCase()) returnOrigin = parsed.origin;
+        } catch { /* use a server-configured tenant URL below */ }
+        if (!returnOrigin) {
+            const configured = String(process.env.FRONTEND_URL || '').trim();
+            returnOrigin = configured ? new URL(configured).origin : `https://${tenant.subdomain}.${root}`;
+        }
+        const stateCollection = getMetaDb().collection('cloudflare_dns_oauth_states');
+        const now = new Date();
+        await stateCollection.deleteMany({ expiresAt: { $lte: now } });
+        await stateCollection.insertOne({
+            state,
+            tenantId,
+            domain: String(tenant.customDomain).toLowerCase(),
+            returnOrigin,
+            user: ctxOf(req).user,
+            ip: ctxOf(req).ip,
+            createdAt: now,
+            expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+        });
+        return res.json({ authorizationUrl: cloudflareAuthorizationUrl(state) });
+    } catch (error: any) { return sendError(res, error); }
+});
+
+// Cloudflare returns here after the school admin approves DNS access. The state
+// record binds the callback to the tenant and is deleted before any API work.
+router.get('/domains/cloudflare/callback', async (req, res) => {
+    const state = String(req.query.state || '').trim();
+    if (!state) return res.status(400).send('Cloudflare authorization state is missing. Return to your school domain settings and try again.');
+    let callbackReturnOrigin = String(process.env.FRONTEND_URL || 'https://shulecloud.com').trim();
+    try {
+        const stateCollection = getMetaDb().collection('cloudflare_dns_oauth_states');
+        const pending = await stateCollection.findOne({ state, expiresAt: { $gt: new Date() } });
+        if (!pending) return res.status(400).send('This Cloudflare authorization request expired. Return to your school domain settings and try again.');
+        callbackReturnOrigin = String(pending.returnOrigin || callbackReturnOrigin);
+        await stateCollection.deleteOne({ _id: pending._id });
+        const returnToSettings = (result: string, message?: string) => {
+            const url = new URL('/settings/domains', String(pending.returnOrigin));
+            url.searchParams.set('cloudflare', result);
+            if (message) url.searchParams.set('message', message.slice(0, 400));
+            return res.redirect(url.toString());
+        };
+        if (req.query.error) return returnToSettings('error', String(req.query.error_description || req.query.error));
+        const code = String(req.query.code || '').trim();
+        if (!code) return returnToSettings('error', 'Cloudflare did not return an authorization code.');
+
+        const accessToken = await exchangeCloudflareAuthorizationCode(code);
+        const tenantId = String(pending.tenantId);
+        const tenant = await getMetaDb().collection('Tenant').findOne({ _id: new ObjectId(tenantId) });
+        if (!tenant || String(tenant.customDomain || '').toLowerCase() !== String(pending.domain).toLowerCase()) {
+            return returnToSettings('error', 'This domain changed while Cloudflare was authorizing access. Start setup again.');
+        }
+        if (!String(tenant.cloudflareHostnameId || '')) return returnToSettings('error', 'The custom hostname is not registered with ShuleCloud. Remove and add the domain again first.');
+
+        // Refresh Cloudflare's validation tokens, add/update the customer's DNS
+        // records, then request a final DCV retry after those records are present.
+        await recheckDomain(tenantId, { user: String(pending.user || 'admin'), ip: String(pending.ip || '') });
+        let refreshedTenant = await getMetaDb().collection('Tenant').findOne({ _id: new ObjectId(tenantId) });
+        const initialStatus = await getDomainStatus(tenantId);
+        if (!initialStatus.cnameTarget) throw new Error('The ShuleCloud Cloudflare for SaaS CNAME target is not configured.');
+        await configureCloudflareDns(accessToken, String(pending.domain), initialStatus.cnameTarget, refreshedTenant?.dnsRecords || []);
+        await recheckDomain(tenantId, { user: String(pending.user || 'admin'), ip: String(pending.ip || '') });
+        refreshedTenant = await getMetaDb().collection('Tenant').findOne({ _id: new ObjectId(tenantId) });
+        const latestStatus = await getDomainStatus(tenantId);
+        await configureCloudflareDns(accessToken, String(pending.domain), latestStatus.cnameTarget, refreshedTenant?.dnsRecords || []);
+        return returnToSettings('ready');
+    } catch (error: any) {
+        console.error('[domains] Cloudflare DNS setup failed:', error?.message || error);
+        const url = new URL('/settings/domains', callbackReturnOrigin);
+        url.searchParams.set('cloudflare', 'error');
+        url.searchParams.set('message', String(error?.message || 'Could not finish Cloudflare DNS setup.').slice(0, 400));
+        return res.redirect(url.toString());
+    }
 });
 
 export default router;

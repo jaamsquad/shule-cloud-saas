@@ -80,7 +80,10 @@ export interface CfCustomHostname {
     ssl: {
         status: string;             // pending_validation | active | ...
         method?: string;
+        type?: string;
+        settings?: Record<string, unknown> | null;
         validation_records?: { txt_name?: string; txt_value?: string; http_url?: string; http_body?: string }[];
+        validation_errors?: { message?: string }[];
         txt_name?: string;
         txt_value?: string;
     };

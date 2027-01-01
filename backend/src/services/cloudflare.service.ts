@@ -117,6 +117,25 @@ export async function getCustomHostname(id: string): Promise<CfCustomHostname> {
     return cfFetch(`/custom_hostnames/${encodeURIComponent(id)}`, { method: 'GET' });
 }
 
+/** Trigger Cloudflare's domain-control-validation recheck without changing SSL settings. */
+export async function requestCustomHostnameValidation(id: string): Promise<CfCustomHostname> {
+    const current = await getCustomHostname(id);
+    const currentSsl = current.ssl || ({} as CfCustomHostname['ssl']);
+    if (!currentSsl.method || !currentSsl.type) {
+        throw new CloudflareError('Cloudflare did not return the current SSL validation settings. Try again shortly.');
+    }
+
+    const ssl: Record<string, unknown> = { method: currentSsl.method, type: currentSsl.type };
+    if (currentSsl.settings && typeof currentSsl.settings === 'object') ssl.settings = currentSsl.settings;
+    await cfFetch(`/custom_hostnames/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ ssl }),
+    });
+
+    // Cloudflare validation runs asynchronously; return its latest status and records.
+    return getCustomHostname(id);
+}
+
 export async function deleteCustomHostname(id: string): Promise<void> {
     try {
         await cfFetch(`/custom_hostnames/${encodeURIComponent(id)}`, { method: 'DELETE' });

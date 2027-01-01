@@ -1,5 +1,5 @@
 import { who } from "@/lib/who";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
     Globe, Loader2, Plus, Trash2, RefreshCw, ShieldCheck, ShieldAlert, Clock,
@@ -30,16 +30,59 @@ export default function DomainSettings() {
     const qc = useQueryClient();
     const [domain, setDomain] = useState("");
 
-    const { data: status, isLoading } = useQuery({ queryKey: ["domain_status"], queryFn: async () => (await api.get("/domains/status")).data });
+    const { data: status, isLoading } = useQuery({
+        queryKey: ["domain_status"],
+        queryFn: async () => (await api.get("/domains/status")).data,
+        refetchInterval: (query) => {
+            const current = query.state.data as any;
+            if (!current?.cloudflareConfigured || !current?.customDomain) return false;
+            return current.verificationStatus === "active" && current.sslStatus === "active" ? false : 15_000;
+        },
+    });
     const { data: dns } = useQuery({ queryKey: ["domain_dns"], queryFn: async () => (await api.get("/domains/dns-instructions")).data, enabled: !!status?.customDomain });
     const { data: history = [] } = useQuery({ queryKey: ["domain_history"], queryFn: async () => { const r = await api.get("/domains/history"); return Array.isArray(r.data) ? r.data : []; } });
     const { data: profile } = useQuery({ queryKey: ["tenant_profile_branding"], queryFn: async () => { const r = await api.get("/auth/tenant/profile"); return Array.isArray(r.data) ? r.data[0] : r.data; } });
 
     const refresh = () => { ["domain_status", "domain_dns", "domain_history"].forEach(k => qc.invalidateQueries({ queryKey: [k] })); };
 
+    useEffect(() => {
+        const url = new URL(window.location.href);
+        const result = url.searchParams.get("cloudflare");
+        if (!result) return;
+        if (result === "ready") toast.success("Cloudflare DNS records are set up. SSL verification will continue in the background.");
+        else toast.error(url.searchParams.get("message") || "Cloudflare DNS setup could not be completed.");
+        url.searchParams.delete("cloudflare");
+        url.searchParams.delete("message");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+        void qc.invalidateQueries({ queryKey: ["domain_status"] });
+        void qc.invalidateQueries({ queryKey: ["domain_dns"] });
+    }, [qc]);
+
     const add = useMutation({ mutationFn: async () => api.post("/domains/add", { domain }), onSuccess: () => { toast.success("Domain added — complete the DNS setup"); setDomain(""); refresh(); }, onError: (e: any) => toast.error(e.response?.data?.message || "Failed") });
     const remove = useMutation({ mutationFn: async () => api.post("/domains/remove", {}), onSuccess: () => { toast.success("Domain removed"); refresh(); }, onError: (e: any) => toast.error(e.response?.data?.message || "Failed") });
-    const recheck = useMutation({ mutationFn: async () => api.post("/domains/recheck", {}), onSuccess: () => { toast.success("Re-checked"); refresh(); }, onError: (e: any) => toast.error(e.response?.data?.message || "Failed") });
+    const connectCloudflare = useMutation({
+        mutationFn: async () => api.post("/domains/cloudflare/connect", {}),
+        onSuccess: (response) => {
+            const authorizationUrl = response.data?.authorizationUrl;
+            if (authorizationUrl) window.location.assign(authorizationUrl);
+            else toast.error("Cloudflare did not return an authorization link.");
+        },
+        onError: (e: any) => toast.error(e.response?.data?.message || "Could not connect Cloudflare"),
+    });
+    const recheck = useMutation({
+        mutationFn: async () => api.post("/domains/recheck", {}),
+        onSuccess: (response) => {
+            const next = response.data;
+            qc.setQueryData(["domain_status"], next);
+            refresh();
+            if (next?.verificationStatus === "active" && next?.sslStatus === "active") {
+                toast.success("Your custom domain is connected");
+            } else {
+                toast.info("Cloudflare validation was retried. The latest status and any DNS errors are shown below.");
+            }
+        },
+        onError: (e: any) => toast.error(e.response?.data?.message || "Failed to re-check domain"),
+    });
 
     // Branding
     const [branding, setBranding] = useState<any>(null);
@@ -73,6 +116,11 @@ export default function DomainSettings() {
                         <AlertTriangle className="w-4 h-4" /> The platform's Cloudflare integration isn't configured yet. You can still add your domain; verification activates once the operator sets it up.
                     </div>
                 )}
+                {status?.customDomain && status?.cloudflareConfigured && !status?.cloudflareDnsOAuthConfigured && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
+                        Automatic Cloudflare DNS setup is not enabled on this server yet. Add the records shown below or ask the platform operator to configure the Cloudflare OAuth connection.
+                    </div>
+                )}
 
                 {/* Custom domain */}
                 <div className="bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
@@ -92,7 +140,17 @@ export default function DomainSettings() {
                                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                                     <div>
                                         <p className="text-lg font-black text-slate-800">{status.customDomain}</p>
-                                        <p className="text-xs text-slate-400">{status.domainConnectedAt ? `Connected ${new Date(status.domainConnectedAt).toLocaleDateString("en-GB")}` : "Awaiting DNS verification"}</p>
+                                        <p className="text-xs text-slate-400">
+                                            {status.domainConnectedAt
+                                                ? `Connected ${new Date(status.domainConnectedAt).toLocaleDateString("en-GB")}`
+                                                : status.verificationStatus === "failed"
+                                                    ? "DNS verification failed"
+                                                    : status.verificationStatus !== "active"
+                                                        ? "Awaiting DNS verification"
+                                                        : status.sslStatus === "failed"
+                                                            ? "DNS verified · SSL certificate needs attention"
+                                                            : "DNS verified · SSL certificate pending"}
+                                        </p>
                                     </div>
                                     <div className="flex items-center gap-2">
                                         <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${vBadge.cls}`}>{vBadge.icon} Domain: {vBadge.label}</span>
@@ -106,7 +164,27 @@ export default function DomainSettings() {
                                     <button onClick={() => remove.mutate()} disabled={remove.isPending} className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg border border-rose-200 text-rose-600 text-xs font-bold hover:bg-rose-50">
                                         <Trash2 className="w-3.5 h-3.5" /> Remove
                                     </button>
+                                    {status?.cloudflareConfigured && status?.cloudflareDnsOAuthConfigured && (
+                                        <button
+                                            onClick={() => {
+                                                if (window.confirm("Cloudflare will set this domain's CNAME and verification TXT records. Conflicting A or AAAA records at the school domain will be removed so it can point to ShuleCloud.")) connectCloudflare.mutate();
+                                            }}
+                                            disabled={connectCloudflare.isPending}
+                                            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg border border-orange-200 bg-orange-50 text-orange-800 text-xs font-bold hover:bg-orange-100 disabled:opacity-50"
+                                        >
+                                            {connectCloudflare.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                                            Set up DNS with Cloudflare
+                                        </button>
+                                    )}
                                 </div>
+                                {Array.isArray(status?.verificationErrors) && status.verificationErrors.length > 0 && (
+                                    <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                                        <p className="font-bold">Cloudflare validation details</p>
+                                        <ul className="mt-1 list-disc space-y-1 pl-4">
+                                            {status.verificationErrors.map((error: string, index: number) => <li key={`${index}-${error}`}>{error}</li>)}
+                                        </ul>
+                                    </div>
+                                )}
                             </>
                         )}
                     </div>

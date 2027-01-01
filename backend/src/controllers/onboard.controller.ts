@@ -91,6 +91,7 @@ export const getRegistrationOptions = async (_req: Request, res: Response) => {
             description: String(plan.description || ''),
             price: Number(plan.price ?? plan.priceMonthly) || 0,
             billingCycle: String(plan.billingCycle || 'monthly'),
+            maxStudents: plan.limits?.maxStudents ?? null,
         })) });
     } catch (e: any) {
         return res.status(500).json({ message: e.message || 'Could not load registration options' });

@@ -1,6 +1,7 @@
 import { ObjectId } from 'mongodb';
 import { getMetaDb, getTenantDb } from '../lib/mongodb';
-import { createCustomHostname, findCustomHostname, getCustomHostname, deleteCustomHostname, isCloudflareApiConfigured, isCloudflareConfigured, cfConfig } from './cloudflare.service';
+import { createCustomHostname, findCustomHostname, getCustomHostname, requestCustomHostnameValidation, deleteCustomHostname, isCloudflareApiConfigured, isCloudflareConfigured, cfConfig } from './cloudflare.service';
+import { isCloudflareDnsOAuthConfigured } from './cloudflareDnsOAuth.service';
 import { sendEmail, sendWhatsApp } from './communications.service';
 import { DnsRecord, VerificationStatus, SslStatus, DomainAuditLog } from '../types/tenant';
 
@@ -51,10 +52,18 @@ const mapVerification = (s?: string): VerificationStatus => {
 const mapSsl = (s?: string): SslStatus => {
     const v = (s || '').toLowerCase();
     if (v === 'active') return 'active';
-    if (v.includes('issuance') || v.includes('deployment')) return 'pending_issuance';
+    if (v.includes('timed_out') || v.includes('fail') || v.includes('error') || v.includes('expired') || v.includes('deleted') || v === 'inactive' || v === 'deactivating') return 'failed';
+    if (v.includes('issuance') || v.includes('deployment') || v.includes('staging') || v.includes('holding')) return 'pending_issuance';
     if (v.includes('validation') || v === 'initializing' || !v) return 'pending_validation';
-    if (v.includes('fail') || v.includes('error') || v.includes('expired') || v.includes('deleted') || v.includes('timeout')) return 'failed';
     return 'pending_validation';
+};
+
+const hostnameErrors = (hostname: any): string[] => {
+    const verificationErrors = Array.isArray(hostname?.verification_errors) ? hostname.verification_errors.map(String) : [];
+    const sslErrors = Array.isArray(hostname?.ssl?.validation_errors)
+        ? hostname.ssl.validation_errors.map((error: any) => String(error?.message || '')).filter(Boolean)
+        : [];
+    return [...new Set([...verificationErrors, ...sslErrors])].slice(0, 20);
 };
 
 const cnameTarget = () => {
@@ -87,7 +96,7 @@ const dnsRecordsFromHostname = (domain: string, hostname: any, previous: DnsReco
     }
     if (sslRecords.length) records.push(...sslRecords);
     else if (oldRecord('SSL validation')) records.push({ ...oldRecord('SSL validation')!, status: sslStatus });
-    return [...new Map(records.map(record => [`${record.type}:${record.host}`, record])).values()];
+    return [...new Map(records.map(record => [`${record.type}:${record.host}:${record.target}`, record])).values()];
 };
 
 // ─── Audit ──────────────────────────────────────────────────────────────────────
@@ -138,6 +147,7 @@ export interface DomainStatus {
     dnsRecords: DnsRecord[];
     domainConnectedAt: Date | null;
     cloudflareConfigured: boolean;
+    cloudflareDnsOAuthConfigured: boolean;
     cnameTarget: string;
     verificationErrors: string[];
 }
@@ -151,9 +161,52 @@ export const getDomainStatus = async (tenantId: string): Promise<DomainStatus> =
         dnsRecords: Array.isArray(t.dnsRecords) && t.dnsRecords.length ? t.dnsRecords : (t.customDomain ? baseDnsRecords(t.customDomain) : []),
         domainConnectedAt: t.domainConnectedAt || null,
         cloudflareConfigured: isCloudflareConfigured(),
+        cloudflareDnsOAuthConfigured: isCloudflareDnsOAuthConfigured(),
         cnameTarget: cnameTarget(),
         verificationErrors: Array.isArray(t.verificationErrors) ? t.verificationErrors : [],
     };
+};
+
+/** Refresh cached status without triggering another certificate-validation attempt. */
+export const refreshDomainStatus = async (tenantId: string): Promise<DomainStatus> => {
+    const tenant = await getTenant(tenantId);
+    if (!tenant.customDomain || !tenant.cloudflareHostnameId || !isCloudflareApiConfigured()) return getDomainStatus(tenantId);
+    const lastCheck = tenant.domainStatusCheckedAt ? new Date(tenant.domainStatusCheckedAt).getTime() : 0;
+    if (Date.now() - lastCheck < 15_000) return getDomainStatus(tenantId);
+
+    try {
+        const hostname = await getCustomHostname(tenant.cloudflareHostnameId);
+        const verificationStatus = mapVerification(hostname.status);
+        const sslStatus = mapSsl(hostname.ssl?.status);
+        const connected = verificationStatus === 'active' && sslStatus === 'active';
+        if (verificationStatus === 'active' && tenant.verificationStatus !== 'active') {
+            notify(tenant, 'domain_verified', tenant.customDomain);
+            audit({ tenantId, user: 'Cloudflare status refresh', action: 'domain_verified', domain: tenant.customDomain });
+        }
+        if (sslStatus === 'active' && tenant.sslStatus !== 'active') {
+            notify(tenant, 'ssl_activated', tenant.customDomain);
+            audit({ tenantId, user: 'Cloudflare status refresh', action: 'ssl_activated', domain: tenant.customDomain });
+        }
+        if (verificationStatus === 'failed' && tenant.verificationStatus !== 'failed') {
+            notify(tenant, 'verification_failed', tenant.customDomain);
+            audit({ tenantId, user: 'Cloudflare status refresh', action: 'verification_failed', domain: tenant.customDomain });
+        }
+        await getMetaDb().collection('Tenant').updateOne(
+            { _id: tenant._id },
+            { $set: {
+                verificationStatus,
+                sslStatus,
+                dnsRecords: dnsRecordsFromHostname(tenant.customDomain, hostname, tenant.dnsRecords || []),
+                verificationErrors: hostnameErrors(hostname),
+                domainConnectedAt: connected ? (tenant.domainConnectedAt || new Date()) : null,
+                domainStatusCheckedAt: new Date(),
+                updatedAt: new Date(),
+            } },
+        );
+    } catch {
+        // Keep the last known status visible if Cloudflare is briefly unavailable.
+    }
+    return getDomainStatus(tenantId);
 };
 
 export const addDomain = async (tenantId: string, rawDomain: string, ctx: { user?: string; ip?: string }) => {
@@ -188,8 +241,9 @@ export const addDomain = async (tenantId: string, rawDomain: string, ctx: { user
                 verificationStatus: mapVerification(ch.status),
                 sslStatus: mapSsl(ch.ssl?.status),
                 dnsRecords: dnsRecordsFromHostname(domain, ch),
-                verificationErrors: Array.isArray(ch.verification_errors) ? ch.verification_errors.map(String).slice(0, 20) : [],
+                verificationErrors: hostnameErrors(ch),
                 domainConnectedAt: mapVerification(ch.status) === 'active' && mapSsl(ch.ssl?.status) === 'active' ? new Date() : null,
+                domainStatusCheckedAt: new Date(),
                 updatedAt: new Date(),
             } },
         );
@@ -232,7 +286,10 @@ export const recheckDomain = async (tenantId: string, ctx: { user?: string; ip?:
     if (!isCloudflareApiConfigured()) throw new DomainServiceError('Cloudflare API credentials are not configured on this server. Domain status cannot be refreshed.', 503);
     if (!tenant.cloudflareHostnameId) throw new DomainServiceError('This domain has no Cloudflare hostname record. Remove it and connect it again.', 409);
     if (tenant.cloudflareHostnameId) {
-        const ch = await getCustomHostname(tenant.cloudflareHostnameId);
+        // A GET alone does not make Cloudflare retry certificate validation.
+        // Its documented DCV retry is a configuration-neutral PATCH that echoes
+        // the existing method, type and settings.
+        const ch = await requestCustomHostnameValidation(tenant.cloudflareHostnameId);
         const verificationStatus = mapVerification(ch.status);
         const sslStatus = mapSsl(ch.ssl?.status);
         const dnsRecords = dnsRecordsFromHostname(tenant.customDomain, ch, tenant.dnsRecords || []);
@@ -247,8 +304,9 @@ export const recheckDomain = async (tenantId: string, ctx: { user?: string; ip?:
             { _id: tenant._id },
             { $set: {
                 verificationStatus, sslStatus, dnsRecords,
-                verificationErrors: Array.isArray(ch.verification_errors) ? ch.verification_errors.map(String).slice(0, 20) : [],
+                verificationErrors: hostnameErrors(ch),
                 domainConnectedAt: connected ? (tenant.domainConnectedAt || new Date()) : null,
+                domainStatusCheckedAt: new Date(),
                 updatedAt: new Date(),
             } },
         );
