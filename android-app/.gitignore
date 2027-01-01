@@ -10,6 +10,9 @@
 .cxx
 app/build/
 /app/release/
+key.properties
+**/*.jks
+**/*.keystore
 
 # Keep the placeholder google-services.json in the repo so the project builds,
 # but ignore a real one a developer drops in (it contains project keys).

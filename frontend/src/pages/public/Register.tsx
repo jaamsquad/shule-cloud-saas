@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useRef } from "react";
-import { GraduationCap, Eye, EyeOff, User, Lock, Mail, ArrowRight, Globe, Building2, Building, Phone, Clock, ShieldCheck, KeyRound, RefreshCw, MapPin, WalletCards, BookOpen, BookOpenCheck, Check, ChevronDown, School, LayoutDashboard, UsersRound, Baby, Layers, Library, House, Landmark, Church, Handshake, Package, Sparkles, type LucideIcon } from "lucide-react";
+import { GraduationCap, Eye, EyeOff, User, Lock, Mail, ArrowRight, Globe, Building2, Building, Phone, Clock, ShieldCheck, KeyRound, RefreshCw, MapPin, WalletCards, BookOpen, BookOpenCheck, Check, ChevronDown, School, LayoutDashboard, UsersRound, Baby, Layers, Library, House, Landmark, Church, Handshake, Package, Sparkles, Camera, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import "./marketing-visual.css";
@@ -80,6 +80,7 @@ export default function Register() {
   const [formStep, setFormStep] = useState<1 | 2 | 3 | 4>(1);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const [otp, setOtp] = useState("");
   const [activationCode, setActivationCode] = useState("");
   const [plans, setPlans] = useState<PlanOption[]>([]);
@@ -94,6 +95,14 @@ export default function Register() {
     subdomain: "",
     schoolEmail: "",
     schoolPhone: "",
+    logo: "",
+    targetLine: "",
+    website: "",
+    address: "",
+    country: "Kenya",
+    schoolType: "Day",
+    genderComposition: "Mixed",
+    schoolLevel: "All",
     educationLevel: "",
     curriculum: "",
     ownership: "",
@@ -148,12 +157,45 @@ export default function Register() {
     setFormData((prev) => ({ ...prev, [id]: value }));
   };
 
+  const handleLogoChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Choose an image file for the school logo");
+      return;
+    }
+    try {
+      const url = URL.createObjectURL(file);
+      try {
+        const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error("That image could not be opened"));
+          img.src = url;
+        });
+        const scale = Math.min(1, 512 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Could not prepare the logo image");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        setFormData((prev) => ({ ...prev, logo: canvas.toDataURL("image/png") }));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (error: any) {
+      toast.error(error?.message || "Could not prepare that logo image");
+    }
+  };
+
   const nextFormStep = () => {
     if (formRef.current && !formRef.current.reportValidity()) return;
     if (formStep === 2) {
-      const requiredSchoolFields: (keyof typeof formData)[] = ["schoolName", "subdomain", "schoolEmail", "schoolPhone", "educationLevel", "curriculum", "ownership", "county"];
+      const requiredSchoolFields: (keyof typeof formData)[] = ["schoolName", "subdomain", "schoolEmail", "schoolPhone", "logo", "address", "country", "educationLevel", "curriculum", "ownership", "county"];
       if (requiredSchoolFields.some((field) => !String(formData[field] || "").trim())) {
-        toast.error("Please complete the required school details");
+        toast.error("Please complete the required school details, including the school logo and address");
         return;
       }
     }
@@ -280,6 +322,68 @@ export default function Register() {
                     <RegistrationInput id="subdomain" label="School Subdomain" placeholder="Choose a school URL" value={formData.subdomain} onChange={handleChange} required />
                     <RegistrationInput id="schoolEmail" label="School Email" placeholder="Valid email only" value={formData.schoolEmail} onChange={handleChange} type="email" required />
                     <RegistrationInput id="schoolPhone" label="School Mobile No." placeholder="Eg 0721000111" value={formData.schoolPhone} onChange={handleChange} type="tel" required />
+                    <label className="sc-register-field" style={{ gridColumn: "1 / -1" }}>
+                      <span>Institute Logo<small>required · square PNG/JPG (512×512 recommended)</small></span>
+                      <div className="flex items-center gap-4 rounded-xl border border-dashed border-[#cbd6ea] bg-white/70 p-3">
+                        <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#eef2ff]">
+                          {formData.logo ? <img src={formData.logo} alt="School logo preview" className="h-full w-full object-cover" /> : <Camera className="h-6 w-6 text-[#8b95a8]" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <button type="button" onClick={() => logoInputRef.current?.click()} className="rounded-lg bg-[#5C67F2] px-4 py-2 text-xs font-bold text-white hover:bg-[#4D58DB]">
+                            {formData.logo ? "Change logo" : "Upload school logo"}
+                          </button>
+                          <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoChange} className="hidden" />
+                          <p className="mt-1.5 text-[10px] font-medium text-gray-500">PNG or JPG. Images are resized before saving.</p>
+                        </div>
+                      </div>
+                    </label>
+                    <RegistrationInput id="targetLine" label="Target Line" placeholder="Your institute tagline" value={formData.targetLine} onChange={handleChange} optional />
+                    <RegistrationInput id="website" label="Website" placeholder="https://www.yourschool.ac.ke" value={formData.website} onChange={handleChange} optional />
+                    <RegistrationInput id="address" label="Physical Address" placeholder="School location or postal address" value={formData.address} onChange={handleChange} required />
+                    <RegistrationDropdown
+                      icon={Globe}
+                      value={formData.country}
+                      placeholder="Country"
+                      searchPlaceholder="Search countries..."
+                      onChange={(value) => handleSelectChange("country", value)}
+                      options={["Kenya", "Uganda", "Tanzania", "Rwanda"].map((country) => ({ value: country, label: country, group: "Country" }))}
+                    />
+                    <RegistrationDropdown
+                      icon={Building2}
+                      value={formData.schoolType}
+                      placeholder="School type"
+                      searchPlaceholder="Search school types..."
+                      onChange={(value) => handleSelectChange("schoolType", value)}
+                      options={[
+                        { value: "Boarding", label: "Boarding School", group: "School type" },
+                        { value: "Day", label: "Day School", group: "School type" },
+                        { value: "Mixed", label: "Mixed (Boarding & Day)", group: "School type" },
+                      ]}
+                    />
+                    <RegistrationDropdown
+                      icon={UsersRound}
+                      value={formData.genderComposition}
+                      placeholder="Gender composition"
+                      searchPlaceholder="Search gender composition..."
+                      onChange={(value) => handleSelectChange("genderComposition", value)}
+                      options={[
+                        { value: "Mixed", label: "Mixed (Boys & Girls)", group: "Gender composition" },
+                        { value: "Boys", label: "Boys Only", group: "Gender composition" },
+                        { value: "Girls", label: "Girls Only", group: "Gender composition" },
+                      ]}
+                    />
+                    <RegistrationDropdown
+                      icon={GraduationCap}
+                      value={formData.schoolLevel}
+                      placeholder="School level"
+                      searchPlaceholder="Search school levels..."
+                      onChange={(value) => handleSelectChange("schoolLevel", value)}
+                      options={[
+                        { value: "All", label: "All levels (Pre-Primary – Senior School)", group: "School level" },
+                        { value: "Junior", label: "Junior school (Pre-Primary – Grade 9)", group: "School level" },
+                        { value: "Senior", label: "Senior school (Grade 10 – 12)", group: "School level" },
+                      ]}
+                    />
                     <RegistrationDropdown
                       icon={GraduationCap}
                       value={formData.educationLevel}
@@ -381,11 +485,19 @@ export default function Register() {
                 <h3 className="text-sm font-black text-gray-800">Review your registration</h3>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2 break-words border-y border-gray-200 py-3">
                   <p><span className="block text-[9px] uppercase text-gray-400">School</span><b>{formData.schoolName}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Institute logo</span><b>{formData.logo ? "Uploaded" : "Missing"}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">Subdomain</span><b>{formData.subdomain}.shulecloud.com</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">Joining as</span><b>{formData.joinAs}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">Looking for</span><b>{formData.lookingFor}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">School email</span><b>{formData.schoolEmail}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">School mobile</span><b>{formData.schoolPhone}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Address</span><b>{formData.address}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Country</span><b>{formData.country}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Target line</span><b>{formData.targetLine || "—"}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Website</span><b>{formData.website || "—"}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">School type</span><b>{formData.schoolType}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">Gender composition</span><b>{formData.genderComposition}</b></p>
+                  <p><span className="block text-[9px] uppercase text-gray-400">School level</span><b>{formData.schoolLevel}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">Education level</span><b>{formData.educationLevel}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">Curriculum</span><b>{formData.curriculum}</b></p>
                   <p><span className="block text-[9px] uppercase text-gray-400">County</span><b>{formData.county}</b></p>

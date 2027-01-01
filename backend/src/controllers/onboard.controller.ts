@@ -101,7 +101,8 @@ export const registerTenant = async (req: Request, res: Response) => {
     const {
         schoolName, subdomain, planId, adminName, adminEmail, adminPhone, password,
         schoolEmail, schoolPhone, joinAs, lookingFor, educationLevel, curriculum,
-        ownership, county, taxPin, referralCode,
+        ownership, county, taxPin, referralCode, logo, targetLine, website, address,
+        country, schoolType, genderComposition, schoolLevel,
     } = req.body || {};
 
     try {
@@ -109,6 +110,9 @@ export const registerTenant = async (req: Request, res: Response) => {
 
         if (!String(schoolName || '').trim() || !String(subdomain || '').trim() || !String(adminName || '').trim() || !String(adminEmail || '').trim() || !String(adminPhone || '').trim() || !String(password || '')) {
             return res.status(400).json({ message: 'School name, subdomain and your name, email, phone and password are required' });
+        }
+        if (!String(schoolEmail || '').trim() || !String(schoolPhone || '').trim() || !String(logo || '').trim() || !String(address || '').trim()) {
+            return res.status(400).json({ message: 'School email, phone, logo and physical address are required' });
         }
 
         // 1. Basic checks — subdomain and email must be unique across the platform.
@@ -165,8 +169,20 @@ export const registerTenant = async (req: Request, res: Response) => {
             databaseName,
             contactEmail: String(adminEmail).trim().toLowerCase(),
             contactPhone: String(adminPhone).trim(),
+            // Keep the school's public profile separate from the registering admin's
+            // login and verification contact details above.
+            email: String(schoolEmail).trim().toLowerCase(),
+            phone: String(schoolPhone).trim(),
             schoolEmail: String(schoolEmail || '').trim().toLowerCase(),
             schoolPhone: String(schoolPhone || '').trim(),
+            logo: String(logo || '').trim(),
+            targetLine: String(targetLine || '').trim(),
+            website: String(website || '').trim(),
+            address: String(address || '').trim(),
+            country: String(country || 'Kenya').trim(),
+            schoolType: String(schoolType || 'Day').trim(),
+            genderComposition: String(genderComposition || 'Mixed').trim(),
+            schoolLevel: String(schoolLevel || 'All').trim(),
             joinAs: String(joinAs || 'School').trim(),
             lookingFor: String(lookingFor || '').trim(),
             educationLevel: String(educationLevel || '').trim(),

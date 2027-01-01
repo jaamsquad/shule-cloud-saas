@@ -16,8 +16,8 @@ import '../features/sos/sos_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/shell/app_shell.dart';
 
-/// GoRouter: splash/login/SOS are full-screen; everything else renders inside
-/// the portal shell.
+/// GoRouter: splash/login/SOS are full-screen; the authenticated app uses the
+/// map-first driver shell with compact bottom navigation.
 final routerProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: '/splash',
@@ -37,22 +37,34 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Emergency SOS stays full-screen so nothing distracts from it.
       GoRoute(path: '/sos', builder: (_, __) => const SosScreen()),
 
-      // Web-style portal shell: gold header + navy sidebar/drawer, with a
-      // bottom bar on the main pages on phones.
       ShellRoute(
         builder: (_, __, child) => AppShell(child: child),
         routes: [
-          GoRoute(path: '/', builder: (_, __) => const DashboardScreen()),
-          GoRoute(path: '/students', builder: (_, __) => const StudentsScreen()),
+          GoRoute(path: '/', builder: (_, __) => const MapScreen()),
+          GoRoute(
+              path: '/overview', builder: (_, __) => const DashboardScreen()),
+          GoRoute(
+              path: '/students', builder: (_, __) => const StudentsScreen()),
           GoRoute(path: '/map', builder: (_, __) => const MapScreen()),
-          GoRoute(path: '/alerts', builder: (_, __) => const NotificationsScreen()),
-          GoRoute(path: '/settings', builder: (_, __) => const SettingsScreen()),
-          GoRoute(path: '/student/:id', builder: (_, s) => StudentDetailScreen(studentId: s.pathParameters['id']!)),
+          GoRoute(
+              path: '/alerts', builder: (_, __) => const NotificationsScreen()),
+          GoRoute(
+              path: '/settings', builder: (_, __) => const SettingsScreen()),
+          GoRoute(
+              path: '/student/:id',
+              builder: (_, s) =>
+                  StudentDetailScreen(studentId: s.pathParameters['id']!)),
           // mode = 'board' | 'drop' | 'lookup' (default). Board/drop apply immediately.
-          GoRoute(path: '/scan', builder: (_, s) => QrScannerScreen(mode: s.uri.queryParameters['mode'] ?? 'lookup')),
+          GoRoute(
+              path: '/scan',
+              builder: (_, s) => QrScannerScreen(
+                  mode: s.uri.queryParameters['mode'] ?? 'lookup')),
           GoRoute(path: '/route', builder: (_, __) => const RouteScreen()),
-          GoRoute(path: '/incident', builder: (_, __) => const IncidentScreen()),
-          GoRoute(path: '/inspection', builder: (_, __) => const InspectionScreen()),
+          GoRoute(
+              path: '/incident', builder: (_, __) => const IncidentScreen()),
+          GoRoute(
+              path: '/inspection',
+              builder: (_, __) => const InspectionScreen()),
         ],
       ),
     ],

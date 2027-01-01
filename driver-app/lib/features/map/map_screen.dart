@@ -4,13 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/route_stop.dart';
+import '../../models/student.dart';
 import '../../models/trip.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/data_providers.dart';
 import '../../providers/providers.dart';
+import '../../providers/settings_provider.dart';
 import '../../providers/trip_provider.dart';
 
 /// Live map on OpenStreetMap (flutter_map) — no Google Maps SDK, no API key.
@@ -43,10 +47,13 @@ extension on _MapStyle {
       };
   String get url => switch (this) {
         _MapStyle.standard => 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-        _MapStyle.light => 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-        _MapStyle.satellite => 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        _MapStyle.light =>
+          'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        _MapStyle.satellite =>
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       };
-  List<String> get subdomains => this == _MapStyle.light ? const ['a', 'b', 'c', 'd'] : const [];
+  List<String> get subdomains =>
+      this == _MapStyle.light ? const ['a', 'b', 'c', 'd'] : const [];
   List<String> get attribution => switch (this) {
         _MapStyle.standard => const ['OpenStreetMap contributors'],
         _MapStyle.light => const ['OpenStreetMap contributors', 'CARTO'],
@@ -72,6 +79,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   bool _autoFollow = true;
   bool _mapReady = false;
   bool _gpsDenied = false;
+  bool _tripActionBusy = false;
   _MapStyle _style = _MapStyle.standard;
 
   @override
@@ -80,7 +88,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     _listenLocation();
     // Refresh the trip clock once a second.
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && ref.read(tripControllerProvider).state.isRunning) setState(() {});
+      if (mounted && ref.read(tripControllerProvider).state.isRunning) {
+        setState(() {});
+      }
     });
   }
 
@@ -120,7 +130,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     return [
       for (final r in routes)
         for (final s in r.stops)
-          if (s.lat != null && s.lng != null) (n: ++n, stop: s, point: LatLng(s.lat!, s.lng!)),
+          if (s.lat != null && s.lng != null)
+            (n: ++n, stop: s, point: LatLng(s.lat!, s.lng!)),
     ];
   }
 
@@ -138,10 +149,14 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
   String _fmtDuration(Duration d) {
     final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
-    return h > 0 ? '${h}h ${m.toString().padLeft(2, '0')}m' : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    return h > 0
+        ? '${h}h ${m.toString().padLeft(2, '0')}m'
+        : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  String _fmtKm(double meters) => meters < 1000 ? '${meters.toStringAsFixed(0)} m' : '${(meters / 1000).toStringAsFixed(1)} km';
+  String _fmtKm(double meters) => meters < 1000
+      ? '${meters.toStringAsFixed(0)} m'
+      : '${(meters / 1000).toStringAsFixed(1)} km';
 
   /// ETA at the current speed, or an urban 25 km/h average when crawling.
   String _eta(double meters) {
@@ -153,8 +168,12 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   (String, Color) get _gpsQuality {
     if (_gpsDenied) return ('GPS off', AppColors.danger);
     if (_accuracy <= 0) return ('Searching', AppColors.slate500);
-    if (_accuracy <= 15) return ('±${_accuracy.toStringAsFixed(0)} m', AppColors.green);
-    if (_accuracy <= 40) return ('±${_accuracy.toStringAsFixed(0)} m', AppColors.warning);
+    if (_accuracy <= 15) {
+      return ('±${_accuracy.toStringAsFixed(0)} m', AppColors.green);
+    }
+    if (_accuracy <= 40) {
+      return ('±${_accuracy.toStringAsFixed(0)} m', AppColors.warning);
+    }
     return ('±${_accuracy.toStringAsFixed(0)} m', AppColors.danger);
   }
 
@@ -176,12 +195,15 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
   void _follow() {
     setState(() => _autoFollow = true);
-    if (_current != null && _mapReady) _map.move(_current!, math.max(_map.camera.zoom, 16));
+    if (_current != null && _mapReady) {
+      _map.move(_current!, math.max(_map.camera.zoom, 16));
+    }
   }
 
   void _zoom(double by) {
     if (!_mapReady) return;
-    _map.move(_map.camera.center, (_map.camera.zoom + by).clamp(3, 19).toDouble());
+    _map.move(
+        _map.camera.center, (_map.camera.zoom + by).clamp(3, 19).toDouble());
   }
 
   // ── External navigation ────────────────────────────────────────────────────
@@ -194,17 +216,28 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       await launchUrl(nav, mode: LaunchMode.externalApplication);
       return;
     }
-    final web = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${p.latitude},${p.longitude}&travelmode=driving');
-    if (await canLaunchUrl(web)) await launchUrl(web, mode: LaunchMode.externalApplication);
+    final web = Uri.parse(
+        'https://www.google.com/maps/dir/?api=1&destination=${p.latitude},${p.longitude}&travelmode=driving');
+    if (await canLaunchUrl(web)) {
+      await launchUrl(web, mode: LaunchMode.externalApplication);
+    }
   }
 
   /// Google Maps directions through ALL stops (current location → waypoints),
   /// preferring the Google Maps app over the browser.
   Future<void> _navigateAll(List<LatLng> stops) async {
-    if (stops.isEmpty) return;
-    final origin = _current != null ? '${_current!.latitude},${_current!.longitude}' : '';
+    if (stops.isEmpty) {
+      return;
+    }
+    final origin =
+        _current != null ? '${_current!.latitude},${_current!.longitude}' : '';
     final dest = stops.last;
-    final waypoints = stops.length > 1 ? stops.sublist(0, stops.length - 1).map((s) => '${s.latitude},${s.longitude}').join('|') : '';
+    final waypoints = stops.length > 1
+        ? stops
+            .sublist(0, stops.length - 1)
+            .map((s) => '${s.latitude},${s.longitude}')
+            .join('|')
+        : '';
     final appUri = Uri.parse(
       'comgooglemaps://?daddr=${dest.latitude},${dest.longitude}'
       '${origin.isNotEmpty ? '&saddr=$origin' : ''}'
@@ -222,7 +255,82 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       '${waypoints.isNotEmpty ? '&waypoints=$waypoints' : ''}'
       '&travelmode=driving',
     );
-    if (await canLaunchUrl(web)) await launchUrl(web, mode: LaunchMode.externalApplication);
+    if (await canLaunchUrl(web)) {
+      await launchUrl(web, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _startTrip() async {
+    if (_tripActionBusy) return;
+    setState(() => _tripActionBusy = true);
+    try {
+      if (ref.read(settingsControllerProvider).inspectionRequired) {
+        final complete = await context.push<bool>('/inspection');
+        if (complete != true) return;
+      }
+      final driver = ref.read(authControllerProvider).driver;
+      await ref
+          .read(tripControllerProvider.notifier)
+          .start(driver?.routeId ?? '');
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _tripActionBusy = false);
+    }
+  }
+
+  Future<void> _endTrip() async {
+    if (_tripActionBusy) return;
+    final students = ref.read(studentsControllerProvider).valueOrNull ?? [];
+    final onBoard = students
+        .where((student) => student.status == BoardingStatus.boarded)
+        .length;
+    if (onBoard > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            '$onBoard student(s) still boarded. Drop everyone before ending the trip.'),
+        backgroundColor: AppColors.danger,
+      ));
+      return;
+    }
+    setState(() => _tripActionBusy = true);
+    try {
+      await ref.read(tripControllerProvider.notifier).end();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _tripActionBusy = false);
+    }
+  }
+
+  Future<void> _controlTrip(TripState state) async {
+    if (_tripActionBusy) return;
+    if (state == TripState.notStarted || state == TripState.completed) {
+      await _startTrip();
+      return;
+    }
+    setState(() => _tripActionBusy = true);
+    try {
+      final trip = ref.read(tripControllerProvider.notifier);
+      if (state == TripState.paused) {
+        await trip.resume();
+      } else {
+        await trip.pause();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _tripActionBusy = false);
+    }
   }
 
   // ── Sheets ─────────────────────────────────────────────────────────────────
@@ -234,18 +342,29 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('MAP STYLE', style: TextStyle(fontSize: 11.5, letterSpacing: 1.1, fontWeight: FontWeight.w900, color: AppColors.slate500)),
-            const SizedBox(height: 10),
-            Row(children: [
-              for (final st in _MapStyle.values) ...[
-                Expanded(
-                  child: _StyleOption(style: st, selected: st == _style, onTap: () => Navigator.pop(ctx, st)),
-                ),
-                if (st != _MapStyle.values.last) const SizedBox(width: 10),
-              ],
-            ]),
-          ]),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('MAP STYLE',
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.slate500)),
+                const SizedBox(height: 10),
+                Row(children: [
+                  for (final st in _MapStyle.values) ...[
+                    Expanded(
+                      child: _StyleOption(
+                          style: st,
+                          selected: st == _style,
+                          onTap: () => Navigator.pop(ctx, st)),
+                    ),
+                    if (st != _MapStyle.values.last) const SizedBox(width: 10),
+                  ],
+                ]),
+              ]),
         ),
       ),
     );
@@ -260,34 +379,61 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              _StopBadge(n: s.n, status: s.stop.status, size: 40),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.stop.name, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: AppColors.slate800)),
-                  Text(_statusLabel(s.stop.status), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: _statusColor(s.stop.status))),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  _StopBadge(n: s.n, status: s.stop.status, size: 40),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(s.stop.name,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 17,
+                                  color: AppColors.slate800)),
+                          Text(_statusLabel(s.stop.status),
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12.5,
+                                  color: _statusColor(s.stop.status))),
+                        ]),
+                  ),
                 ]),
-              ),
-            ]),
-            const SizedBox(height: 14),
-            Row(children: [
-              _SheetStat(icon: Icons.schedule, label: 'Scheduled', value: s.stop.scheduledTime.isEmpty ? '—' : s.stop.scheduledTime),
-              _SheetStat(icon: Icons.people_outline, label: 'Students', value: '${s.stop.studentCount}'),
-              _SheetStat(icon: Icons.straighten, label: 'Distance', value: km == null ? '—' : _fmtKm(km)),
-              _SheetStat(icon: Icons.timer_outlined, label: 'ETA', value: km == null ? '—' : _eta(km)),
-            ]),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _navigateTo(s.point);
-              },
-              icon: const Icon(Icons.navigation_outlined, size: 18),
-              label: const Text('Navigate in Google Maps'),
-            ),
-          ]),
+                const SizedBox(height: 14),
+                Row(children: [
+                  _SheetStat(
+                      icon: Icons.schedule,
+                      label: 'Scheduled',
+                      value: s.stop.scheduledTime.isEmpty
+                          ? '—'
+                          : s.stop.scheduledTime),
+                  _SheetStat(
+                      icon: Icons.people_outline,
+                      label: 'Students',
+                      value: '${s.stop.studentCount}'),
+                  _SheetStat(
+                      icon: Icons.straighten,
+                      label: 'Distance',
+                      value: km == null ? '—' : _fmtKm(km)),
+                  _SheetStat(
+                      icon: Icons.timer_outlined,
+                      label: 'ETA',
+                      value: km == null ? '—' : _eta(km)),
+                ]),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _navigateTo(s.point);
+                  },
+                  icon: const Icon(Icons.navigation_outlined, size: 18),
+                  label: const Text('Navigate in Google Maps'),
+                ),
+              ]),
         ),
       ),
     );
@@ -300,7 +446,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) => ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
+        constraints:
+            BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
         child: SafeArea(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Padding(
@@ -308,12 +455,18 @@ class _MapScreenState extends ConsumerState<MapScreen> {
               child: Row(children: [
                 Expanded(
                   child: Text('${stops.length} stops · route order',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.slate800)),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                          color: AppColors.slate800)),
                 ),
                 TextButton.icon(
                   onPressed: () {
                     Navigator.pop(ctx);
-                    _navigateAll(stops.where((s) => s.stop.status != StopStatus.completed).map((s) => s.point).toList());
+                    _navigateAll(stops
+                        .where((s) => s.stop.status != StopStatus.completed)
+                        .map((s) => s.point)
+                        .toList());
                   },
                   icon: const Icon(Icons.alt_route, size: 18),
                   label: const Text('Route all'),
@@ -330,19 +483,26 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                   final s = stops[i];
                   final d = from == null ? null : _distance(from, s.point);
                   return ListTile(
-                    leading: _StopBadge(n: s.n, status: s.stop.status, size: 34),
-                    title: Text(s.stop.name, style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.slate800)),
+                    leading:
+                        _StopBadge(n: s.n, status: s.stop.status, size: 34),
+                    title: Text(s.stop.name,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.slate800)),
                     subtitle: Text(
                       [
-                        if (s.stop.scheduledTime.isNotEmpty) s.stop.scheduledTime,
+                        if (s.stop.scheduledTime.isNotEmpty)
+                          s.stop.scheduledTime,
                         '${s.stop.studentCount} students',
                         if (d != null) _fmtKm(d),
                       ].join(' · '),
-                      style: const TextStyle(color: AppColors.slate500, fontSize: 12.5),
+                      style: const TextStyle(
+                          color: AppColors.slate500, fontSize: 12.5),
                     ),
                     trailing: IconButton(
                       tooltip: 'Navigate',
-                      icon: const Icon(Icons.navigation_outlined, color: AppColors.accent),
+                      icon: const Icon(Icons.navigation_outlined,
+                          color: AppColors.accent),
                       onPressed: () {
                         Navigator.pop(ctx);
                         _navigateTo(s.point);
@@ -368,16 +528,26 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   @override
   Widget build(BuildContext context) {
     final trip = ref.watch(tripControllerProvider);
-    final routes = ref.watch(driverRoutesProvider).valueOrNull ?? const <BusRoute>[];
+    final routes =
+        ref.watch(driverRoutesProvider).valueOrNull ?? const <BusRoute>[];
     final schoolLat = routes.isNotEmpty ? routes.first.schoolLat : null;
     final schoolLng = routes.isNotEmpty ? routes.first.schoolLng : null;
-    final school = schoolLat != null && schoolLng != null ? LatLng(schoolLat, schoolLng) : null;
+    final school = schoolLat != null && schoolLng != null
+        ? LatLng(schoolLat, schoolLng)
+        : null;
     final stops = _stops(routes);
     final next = _nextStop(stops);
-    final planned = [for (final s in stops) s.point, if (school != null) school];
+    final planned = [
+      for (final s in stops) s.point,
+      if (school != null) school
+    ];
     final everything = [...planned, if (_current != null) _current!];
-    final initialCenter = _current ?? school ?? (stops.isNotEmpty ? stops.first.point : const LatLng(-1.2921, 36.8219));
-    final elapsed = trip.startedAt == null ? Duration.zero : DateTime.now().difference(trip.startedAt!);
+    final initialCenter = _current ??
+        school ??
+        (stops.isNotEmpty ? stops.first.point : const LatLng(-1.2921, 36.8219));
+    final elapsed = trip.startedAt == null
+        ? Duration.zero
+        : DateTime.now().difference(trip.startedAt!);
     final distance = math.max(_distanceMeters, trip.distanceMeters);
 
     return Stack(children: [
@@ -403,7 +573,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
             subdomains: _style.subdomains,
             userAgentPackageName: 'com.shulecloud.shulecloud_driver',
             maxZoom: 19,
-            retinaMode: _style == _MapStyle.light && RetinaMode.isHighDensity(context),
+            retinaMode:
+                _style == _MapStyle.light && RetinaMode.isHighDensity(context),
           ),
           if (planned.length > 1)
             PolylineLayer(polylines: [
@@ -441,7 +612,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                 point: school,
                 width: 44,
                 height: 44,
-                child: const _RoundPin(icon: Icons.school, color: AppColors.gold),
+                child:
+                    const _RoundPin(icon: Icons.school, color: AppColors.gold),
               ),
             for (final s in stops)
               Marker(
@@ -464,7 +636,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
           ]),
           RichAttributionWidget(
             alignment: AttributionAlignment.bottomLeft,
-            attributions: [for (final a in _style.attribution) TextSourceAttribution(a)],
+            attributions: [
+              for (final a in _style.attribution) TextSourceAttribution(a)
+            ],
           ),
         ],
       ),
@@ -488,9 +662,13 @@ class _MapScreenState extends ConsumerState<MapScreen> {
         right: 12,
         top: 150,
         child: Column(children: [
-          _MapButton(icon: _style.icon, tooltip: 'Map style', onTap: _showStyleSheet),
+          _MapButton(
+              icon: _style.icon, tooltip: 'Map style', onTap: _showStyleSheet),
           const SizedBox(height: 10),
-          _MapButton(icon: Icons.fit_screen_outlined, tooltip: 'Show whole route', onTap: () => _fitAll(everything)),
+          _MapButton(
+              icon: Icons.fit_screen_outlined,
+              tooltip: 'Show whole route',
+              onTap: () => _fitAll(everything)),
           const SizedBox(height: 10),
           _ZoomButtons(onIn: () => _zoom(1), onOut: () => _zoom(-1)),
           const SizedBox(height: 10),
@@ -509,13 +687,20 @@ class _MapScreenState extends ConsumerState<MapScreen> {
         right: 12,
         bottom: 12,
         child: _NextStopCard(
+          trip: trip,
           next: next,
           total: stops.length,
-          completed: stops.where((s) => s.stop.status == StopStatus.completed).length,
-          distance: next == null || _current == null ? null : _distance(_current!, next.point),
+          completed:
+              stops.where((s) => s.stop.status == StopStatus.completed).length,
+          distance: next == null || _current == null
+              ? null
+              : _distance(_current!, next.point),
           fmtKm: _fmtKm,
           eta: _eta,
           gpsDenied: _gpsDenied,
+          tripActionBusy: _tripActionBusy,
+          onTripControl: () => _controlTrip(trip.state),
+          onEndTrip: _endTrip,
           onOpen: next == null ? null : () => _showStopSheet(next),
           onNavigate: next == null ? null : () => _navigateTo(next.point),
           onAllStops: stops.isEmpty ? null : () => _showAllStops(stops),
@@ -539,7 +724,9 @@ Color _statusColor(StopStatus s) => switch (s) {
       StopStatus.pending => AppColors.accent,
     };
 
-const _floatShadow = [BoxShadow(color: Color(0x290F172A), blurRadius: 14, offset: Offset(0, 4))];
+const _floatShadow = [
+  BoxShadow(color: Color(0x290F172A), blurRadius: 14, offset: Offset(0, 4))
+];
 
 class _Hud extends StatelessWidget {
   final Trip trip;
@@ -547,7 +734,12 @@ class _Hud extends StatelessWidget {
   final String distance;
   final String elapsed;
   final (String, Color) gps;
-  const _Hud({required this.trip, required this.speedKmh, required this.distance, required this.elapsed, required this.gps});
+  const _Hud(
+      {required this.trip,
+      required this.speedKmh,
+      required this.distance,
+      required this.elapsed,
+      required this.gps});
 
   @override
   Widget build(BuildContext context) {
@@ -559,7 +751,10 @@ class _Hud extends StatelessWidget {
       TripState.notStarted => AppColors.slate500,
     };
     return Container(
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: _floatShadow),
+      decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: _floatShadow),
       clipBehavior: Clip.antiAlias,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Container(
@@ -568,24 +763,49 @@ class _Hud extends StatelessWidget {
           child: Row(children: [
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(color: statusColor, borderRadius: BorderRadius.circular(4)),
+              decoration: BoxDecoration(
+                  color: statusColor, borderRadius: BorderRadius.circular(4)),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (running) ...[
-                  Container(width: 6, height: 6, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+                  Container(
+                      width: 6,
+                      height: 6,
+                      decoration: const BoxDecoration(
+                          color: Colors.white, shape: BoxShape.circle)),
                   const SizedBox(width: 5),
                 ],
                 Text(running ? 'LIVE' : trip.state.label.toUpperCase(),
-                    style: const TextStyle(color: Colors.white, fontSize: 10, letterSpacing: 0.6, fontWeight: FontWeight.w900)),
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        letterSpacing: 0.6,
+                        fontWeight: FontWeight.w900)),
               ]),
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(trip.routeName.isEmpty ? 'Live Tracking' : trip.routeName,
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14)),
+              child: Text(
+                  trip.routeName.isEmpty ? 'Live Tracking' : trip.routeName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 14)),
             ),
             Text.rich(TextSpan(children: [
-              TextSpan(text: speedKmh.toStringAsFixed(0), style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900)),
-              const TextSpan(text: ' km/h', style: TextStyle(color: AppColors.gold, fontSize: 11, fontWeight: FontWeight.w800)),
+              TextSpan(
+                  text: speedKmh.toStringAsFixed(0),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900)),
+              const TextSpan(
+                  text: ' km/h',
+                  style: TextStyle(
+                      color: AppColors.gold,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800)),
             ])),
           ]),
         ),
@@ -593,11 +813,19 @@ class _Hud extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: IntrinsicHeight(
             child: Row(children: [
-              _HudStat(icon: Icons.straighten, label: 'DISTANCE', value: distance),
+              _HudStat(
+                  icon: Icons.straighten, label: 'DISTANCE', value: distance),
               const VerticalDivider(width: 1, color: AppColors.slate200),
-              _HudStat(icon: Icons.timer_outlined, label: 'TRIP TIME', value: elapsed),
+              _HudStat(
+                  icon: Icons.timer_outlined,
+                  label: 'TRIP TIME',
+                  value: elapsed),
               const VerticalDivider(width: 1, color: AppColors.slate200),
-              _HudStat(icon: Icons.gps_fixed, label: 'GPS', value: gps.$1, color: gps.$2),
+              _HudStat(
+                  icon: Icons.gps_fixed,
+                  label: 'GPS',
+                  value: gps.$1,
+                  color: gps.$2),
             ]),
           ),
         ),
@@ -611,22 +839,37 @@ class _HudStat extends StatelessWidget {
   final String label;
   final String value;
   final Color color;
-  const _HudStat({required this.icon, required this.label, required this.value, this.color = AppColors.slate800});
+  const _HudStat(
+      {required this.icon,
+      required this.label,
+      required this.value,
+      this.color = AppColors.slate800});
   @override
   Widget build(BuildContext context) => Expanded(
         child: Column(children: [
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             Icon(icon, size: 12, color: AppColors.slate400),
             const SizedBox(width: 4),
-            Text(label, style: const TextStyle(fontSize: 9.5, letterSpacing: 0.6, fontWeight: FontWeight.w800, color: AppColors.slate500)),
+            Text(label,
+                style: const TextStyle(
+                    fontSize: 9.5,
+                    letterSpacing: 0.6,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.slate500)),
           ]),
           const SizedBox(height: 2),
-          FittedBox(child: Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: color))),
+          FittedBox(
+              child: Text(value,
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      color: color))),
         ]),
       );
 }
 
 class _NextStopCard extends StatelessWidget {
+  final Trip trip;
   final _Stop? next;
   final int total;
   final int completed;
@@ -634,10 +877,14 @@ class _NextStopCard extends StatelessWidget {
   final String Function(double) fmtKm;
   final String Function(double) eta;
   final bool gpsDenied;
+  final bool tripActionBusy;
+  final VoidCallback onTripControl;
+  final VoidCallback onEndTrip;
   final VoidCallback? onOpen;
   final VoidCallback? onNavigate;
   final VoidCallback? onAllStops;
   const _NextStopCard({
+    required this.trip,
     required this.next,
     required this.total,
     required this.completed,
@@ -645,6 +892,9 @@ class _NextStopCard extends StatelessWidget {
     required this.fmtKm,
     required this.eta,
     required this.gpsDenied,
+    required this.tripActionBusy,
+    required this.onTripControl,
+    required this.onEndTrip,
     this.onOpen,
     this.onNavigate,
     this.onAllStops,
@@ -654,78 +904,156 @@ class _NextStopCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final n = next;
     return Container(
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: _floatShadow),
+      decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: _floatShadow),
       padding: const EdgeInsets.all(12),
-      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (gpsDenied)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 10),
-            child: Row(children: [
-              Icon(Icons.location_off, size: 16, color: AppColors.danger),
-              SizedBox(width: 6),
-              Expanded(
-                child: Text('Location is off — turn on GPS and allow location access to track the bus.',
-                    style: TextStyle(color: AppColors.danger, fontSize: 12, fontWeight: FontWeight.w700)),
-              ),
-            ]),
-          ),
-        if (n == null)
-          Row(children: [
-            const Icon(Icons.flag_outlined, color: AppColors.slate400),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(total == 0 ? 'No stops with map locations on your route yet.' : 'All $total stops done — head back to school.',
-                  style: const TextStyle(color: AppColors.slate600, fontWeight: FontWeight.w700)),
+      child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    style:
+                        FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                    onPressed: tripActionBusy ? null : onTripControl,
+                    icon: tripActionBusy
+                        ? const SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : Icon(switch (trip.state) {
+                            TripState.started => Icons.pause_rounded,
+                            TripState.paused => Icons.play_arrow_rounded,
+                            _ => Icons.play_arrow_rounded,
+                          }),
+                    label: Text(switch (trip.state) {
+                      TripState.started => 'Pause trip',
+                      TripState.paused => 'Resume trip',
+                      TripState.completed => 'Start next trip',
+                      TripState.notStarted => 'Start trip',
+                    }),
+                  ),
+                ),
+                if (trip.state == TripState.started ||
+                    trip.state == TripState.paused) ...[
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'End trip',
+                    onPressed: tripActionBusy ? null : onEndTrip,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      backgroundColor: AppColors.error.withValues(alpha: 0.1),
+                      foregroundColor: AppColors.error,
+                    ),
+                    icon: const Icon(Icons.stop_rounded),
+                  ),
+                ],
+              ],
             ),
-          ])
-        else ...[
-          InkWell(
-            onTap: onOpen,
-            child: Row(children: [
-              _StopBadge(n: n.n, status: n.stop.status, size: 40),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('NEXT STOP · $completed/$total DONE',
-                      style: const TextStyle(fontSize: 10, letterSpacing: 0.6, fontWeight: FontWeight.w900, color: AppColors.goldText)),
-                  Text(n.stop.name,
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.slate800)),
-                  Text(
-                    [
-                      if (distance != null) '${fmtKm(distance!)} · ${eta(distance!)}',
-                      '${n.stop.studentCount} students',
-                      if (n.stop.scheduledTime.isNotEmpty) 'due ${n.stop.scheduledTime}',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: AppColors.slate500, fontSize: 12.5, fontWeight: FontWeight.w600),
+            const SizedBox(height: 10),
+            const Divider(height: 1),
+            const SizedBox(height: 10),
+            if (gpsDenied)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: Row(children: [
+                  Icon(Icons.location_off, size: 16, color: AppColors.danger),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                        'Location is off — turn on GPS and allow location access to track the bus.',
+                        style: TextStyle(
+                            color: AppColors.danger,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700)),
                   ),
                 ]),
               ),
-            ]),
-          ),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(minimumSize: const Size(0, 42)),
-                onPressed: onNavigate,
-                icon: const Icon(Icons.navigation_outlined, size: 18),
-                label: const Text('Navigate'),
+            if (n == null)
+              Row(children: [
+                const Icon(Icons.flag_outlined, color: AppColors.slate400),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                      total == 0
+                          ? 'No stops with map locations on your route yet.'
+                          : 'All $total stops done — head back to school.',
+                      style: const TextStyle(
+                          color: AppColors.slate600,
+                          fontWeight: FontWeight.w700)),
+                ),
+              ])
+            else ...[
+              InkWell(
+                onTap: onOpen,
+                child: Row(children: [
+                  _StopBadge(n: n.n, status: n.stop.status, size: 40),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('NEXT STOP · $completed/$total DONE',
+                              style: const TextStyle(
+                                  fontSize: 10,
+                                  letterSpacing: 0.6,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.goldText)),
+                          Text(n.stop.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 16,
+                                  color: AppColors.slate800)),
+                          Text(
+                            [
+                              if (distance != null)
+                                '${fmtKm(distance!)} · ${eta(distance!)}',
+                              '${n.stop.studentCount} students',
+                              if (n.stop.scheduledTime.isNotEmpty)
+                                'due ${n.stop.scheduledTime}',
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: AppColors.slate500,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ]),
+                  ),
+                ]),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42)),
-                onPressed: onAllStops,
-                icon: const Icon(Icons.format_list_numbered, size: 18),
-                label: const Text('All stops'),
-              ),
-            ),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    style:
+                        FilledButton.styleFrom(minimumSize: const Size(0, 42)),
+                    onPressed: onNavigate,
+                    icon: const Icon(Icons.navigation_outlined, size: 18),
+                    label: const Text('Navigate'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 42)),
+                    onPressed: onAllStops,
+                    icon: const Icon(Icons.format_list_numbered, size: 18),
+                    label: const Text('All stops'),
+                  ),
+                ),
+              ]),
+            ],
           ]),
-        ],
-      ]),
     );
   }
 }
@@ -742,10 +1070,17 @@ class _StopBadge extends StatelessWidget {
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2)),
+      decoration: BoxDecoration(
+          color: c,
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white, width: 2)),
       child: status == StopStatus.completed
           ? Icon(Icons.check, color: Colors.white, size: size * 0.55)
-          : Text('$n', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: size * 0.42)),
+          : Text('$n',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w900,
+                  fontSize: size * 0.42)),
     );
   }
 }
@@ -756,25 +1091,35 @@ class _StopPin extends StatelessWidget {
   final bool isNext;
   const _StopPin({required this.stop, required this.isNext});
   @override
-  Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
+  Widget build(BuildContext context) =>
+      Column(mainAxisSize: MainAxisSize.min, children: [
         Container(
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: isNext ? AppColors.gold : Colors.transparent,
-            boxShadow: const [BoxShadow(color: Color(0x330F172A), blurRadius: 6, offset: Offset(0, 2))],
+            boxShadow: const [
+              BoxShadow(
+                  color: Color(0x330F172A), blurRadius: 6, offset: Offset(0, 2))
+            ],
           ),
-          child: _StopBadge(n: stop.n, status: stop.stop.status, size: isNext ? 32 : 28),
+          child: _StopBadge(
+              n: stop.n, status: stop.stop.status, size: isNext ? 32 : 28),
         ),
         const SizedBox(height: 2),
         Container(
           constraints: const BoxConstraints(maxWidth: 120),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.92), borderRadius: BorderRadius.circular(4)),
+          decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(4)),
           child: Text(stop.stop.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: isNext ? AppColors.accent : AppColors.slate700)),
+              style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  color: isNext ? AppColors.accent : AppColors.slate700)),
         ),
       ]);
 }
@@ -789,7 +1134,10 @@ class _RoundPin extends StatelessWidget {
           color: color,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 3),
-          boxShadow: const [BoxShadow(color: Color(0x400F172A), blurRadius: 8, offset: Offset(0, 2))],
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x400F172A), blurRadius: 8, offset: Offset(0, 2))
+          ],
         ),
         child: Icon(icon, color: Colors.white, size: 22),
       );
@@ -801,13 +1149,15 @@ class _BusPin extends StatelessWidget {
   final bool moving;
   const _BusPin({required this.headingDegrees, required this.moving});
   @override
-  Widget build(BuildContext context) => Stack(alignment: Alignment.center, children: [
+  Widget build(BuildContext context) =>
+      Stack(alignment: Alignment.center, children: [
         if (moving)
           Transform.rotate(
             angle: headingDegrees * math.pi / 180,
             child: const Align(
               alignment: Alignment.topCenter,
-              child: Icon(Icons.navigation, size: 18, color: AppColors.accentBlue),
+              child:
+                  Icon(Icons.navigation, size: 18, color: AppColors.accentBlue),
             ),
           ),
         Container(
@@ -817,9 +1167,13 @@ class _BusPin extends StatelessWidget {
             color: AppColors.accent,
             shape: BoxShape.circle,
             border: Border.all(color: Colors.white, width: 3),
-            boxShadow: const [BoxShadow(color: Color(0x550F172A), blurRadius: 8, offset: Offset(0, 2))],
+            boxShadow: const [
+              BoxShadow(
+                  color: Color(0x550F172A), blurRadius: 8, offset: Offset(0, 2))
+            ],
           ),
-          child: const Icon(Icons.directions_bus, color: Colors.white, size: 18),
+          child:
+              const Icon(Icons.directions_bus, color: Colors.white, size: 18),
         ),
       ]);
 }
@@ -829,7 +1183,11 @@ class _MapButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback onTap;
   final bool active;
-  const _MapButton({required this.icon, required this.tooltip, required this.onTap, this.active = false});
+  const _MapButton(
+      {required this.icon,
+      required this.tooltip,
+      required this.onTap,
+      this.active = false});
   @override
   Widget build(BuildContext context) => Tooltip(
         message: tooltip,
@@ -841,7 +1199,12 @@ class _MapButton extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
             onTap: onTap,
-            child: SizedBox(width: 44, height: 44, child: Icon(icon, size: 22, color: active ? Colors.white : AppColors.slate700)),
+            child: SizedBox(
+                width: 44,
+                height: 44,
+                child: Icon(icon,
+                    size: 22,
+                    color: active ? Colors.white : AppColors.slate700)),
           ),
         ),
       );
@@ -859,9 +1222,19 @@ class _ZoomButtons extends StatelessWidget {
         shadowColor: const Color(0x550F172A),
         clipBehavior: Clip.antiAlias,
         child: Column(children: [
-          InkWell(onTap: onIn, child: const SizedBox(width: 44, height: 42, child: Icon(Icons.add, color: AppColors.slate700))),
+          InkWell(
+              onTap: onIn,
+              child: const SizedBox(
+                  width: 44,
+                  height: 42,
+                  child: Icon(Icons.add, color: AppColors.slate700))),
           Container(width: 28, height: 1, color: AppColors.slate200),
-          InkWell(onTap: onOut, child: const SizedBox(width: 44, height: 42, child: Icon(Icons.remove, color: AppColors.slate700))),
+          InkWell(
+              onTap: onOut,
+              child: const SizedBox(
+                  width: 44,
+                  height: 42,
+                  child: Icon(Icons.remove, color: AppColors.slate700))),
         ]),
       );
 }
@@ -870,13 +1243,17 @@ class _StyleOption extends StatelessWidget {
   final _MapStyle style;
   final bool selected;
   final VoidCallback onTap;
-  const _StyleOption({required this.style, required this.selected, required this.onTap});
+  const _StyleOption(
+      {required this.style, required this.selected, required this.onTap});
   @override
   Widget build(BuildContext context) => Material(
-        color: selected ? AppColors.accent.withValues(alpha: 0.08) : Colors.white,
+        color:
+            selected ? AppColors.accent.withValues(alpha: 0.08) : Colors.white,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-          side: BorderSide(color: selected ? AppColors.accent : AppColors.slate200, width: selected ? 2 : 1),
+          side: BorderSide(
+              color: selected ? AppColors.accent : AppColors.slate200,
+              width: selected ? 2 : 1),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(AppTheme.radiusLg),
@@ -884,10 +1261,14 @@ class _StyleOption extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 14),
             child: Column(children: [
-              Icon(style.icon, color: selected ? AppColors.accent : AppColors.slate500),
+              Icon(style.icon,
+                  color: selected ? AppColors.accent : AppColors.slate500),
               const SizedBox(height: 6),
               Text(style.label,
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: selected ? AppColors.accent : AppColors.slate600)),
+                  style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: selected ? AppColors.accent : AppColors.slate600)),
             ]),
           ),
         ),
@@ -898,14 +1279,22 @@ class _SheetStat extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-  const _SheetStat({required this.icon, required this.label, required this.value});
+  const _SheetStat(
+      {required this.icon, required this.label, required this.value});
   @override
   Widget build(BuildContext context) => Expanded(
         child: Column(children: [
           Icon(icon, size: 16, color: AppColors.slate400),
           const SizedBox(height: 4),
-          FittedBox(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w900, color: AppColors.slate800))),
-          Text(label, style: const TextStyle(fontSize: 11, color: AppColors.slate500, fontWeight: FontWeight.w600)),
+          FittedBox(
+              child: Text(value,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, color: AppColors.slate800))),
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.slate500,
+                  fontWeight: FontWeight.w600)),
         ]),
       );
 }
