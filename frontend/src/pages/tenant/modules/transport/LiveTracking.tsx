@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     Bus, MapPin, Loader2, RefreshCw, Gauge, BatteryMedium, Clock, Navigation,
@@ -6,7 +6,7 @@ import {
 }
 from "lucide-react";
 import api from "@/lib/api";
-import LiveBusMap from "./LiveBusMap";
+import LiveBusMap, { busLiveStatus } from "./LiveBusMap";
 
 const ago = (iso: string | null) => {
     if (!iso) return "never";
@@ -38,11 +38,24 @@ export default function LiveTracking() {
     const active = buses.find((bus) => bus.busId === selected) || null;
     const locatedCount = useMemo(() => buses.filter(hasLocation).length, [buses]);
     const onlineCount = useMemo(() => buses.filter((bus) => bus.online).length, [buses]);
+    const activeTripCount = useMemo(() => buses.filter((bus) => bus.tripState === "started").length, [buses]);
+
+    useEffect(() => {
+        if (!buses.length) return;
+        setSelected((current) => {
+            if (current && buses.some((bus) => bus.busId === current)) return current;
+            return buses.find((bus) => bus.tripState === "started")?.busId
+                || buses.find((bus) => bus.online)?.busId
+                || buses.find(hasLocation)?.busId
+                || buses[0].busId;
+        });
+    }, [buses]);
 
     const { data: trailData } = useQuery({
         queryKey: ["transport_live_trail", selected],
         enabled: !!selected,
-        refetchInterval: 10_000,
+        refetchInterval: 2_000,
+        refetchIntervalInBackground: true,
         queryFn: async () => (await api.get(`/transport/live/trail/${selected}`, { params: { limit: 300 } })).data,
     });
     const trail: any[] = trailData?.trail || [];
@@ -68,12 +81,15 @@ export default function LiveTracking() {
                         <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#5C67F2] text-white"><MapPin className="h-5 w-5" /></div>
                         <div>
                             <h1 className="text-xl font-black text-slate-800">Live Bus Tracking</h1>
-                            <p className="text-xs text-slate-500">All school buses and their latest reported locations</p>
+                            <p className="text-xs text-slate-500">Live trips, GPS freshness, and bus movement</p>
                         </div>
                     </div>
                     <div className="flex items-center gap-2 sm:gap-3">
                         <span className="flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                            <Circle className="h-2.5 w-2.5 fill-emerald-500 text-emerald-500" /> {onlineCount} online
+                            <Circle className="h-2.5 w-2.5 fill-emerald-500 text-emerald-500" /> {onlineCount} GPS live
+                        </span>
+                        <span className="flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
+                            <Bus className="h-3.5 w-3.5" /> {activeTripCount} trips active
                         </span>
                         <button onClick={() => setFitVersion((value) => value + 1)} disabled={!locatedCount}
                             className="flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-bold text-slate-600 disabled:opacity-50" title="Fit all buses on the map">
@@ -99,12 +115,19 @@ export default function LiveTracking() {
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
                                 <div>
                                     <h2 className="flex items-center gap-2 text-sm font-black text-slate-800"><MapPin className="h-4 w-4 text-[#5C67F2]" /> All bus locations</h2>
-                            <p className="mt-0.5 text-[11px] text-slate-500">Live location snapshots refresh every 2 seconds. The map keeps your zoom while buses move.</p>
+                                    <p className="mt-0.5 text-[11px] text-slate-500">GPS refreshes every 2 seconds. A green LIVE marker means fresh GPS; an active trip with stale GPS is shown separately.</p>
                                 </div>
-                                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">{locatedCount} located · {buses.length} total</span>
+                                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">{onlineCount} GPS live · {locatedCount} last positions · {buses.length} buses</span>
                             </div>
                             <LiveBusMap buses={buses} selectedBusId={selected} onSelect={setSelected} trail={trail} fitVersion={fitVersion} />
                         </section>
+
+                        {active?.tripState === "started" && !active.online && (
+                            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                                <p><b>Trip is active, but GPS has not updated in the last 30 seconds.</b> The map will move when the Driver app sends a fresh location. Check the driver phone’s location permission, mobile data, and that the trip is still running in the app. Last GPS fix: {ago(active.lastSeen)}.</p>
+                            </div>
+                        )}
 
                         <section className="mt-5">
                             <div className="mb-3 flex items-center justify-between">
@@ -112,28 +135,30 @@ export default function LiveTracking() {
                                 <span className="text-xs text-slate-500">Select a bus to view its driver and location trail</span>
                             </div>
                             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                                {buses.map((bus) => (
-                                    <button key={bus.busId} onClick={() => setSelected(bus.busId)}
+                                {buses.map((bus) => {
+                                    const liveStatus = busLiveStatus(bus);
+                                    return <button key={bus.busId} onClick={() => setSelected(bus.busId)}
                                         className={`rounded-2xl border bg-white p-4 text-left shadow-sm transition-colors ${active?.busId === bus.busId ? "border-[#5C67F2] ring-1 ring-[#5C67F2]/30" : "border-slate-100 hover:border-slate-300"}`}>
                                         <div className="mb-2 flex items-center justify-between gap-2">
                                             <span className="flex items-center gap-2 font-black text-slate-800"><Bus className="h-4 w-4 text-[#5C67F2]" /> {bus.routeName || "School bus"}</span>
-                                            <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${bus.online ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                                                <Circle className={`h-2 w-2 ${bus.online ? "fill-emerald-500 text-emerald-500" : "fill-slate-400 text-slate-400"}`} /> {bus.online ? "Online" : "Offline"}
+                                            <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${liveStatus.tone === "live" ? "bg-emerald-100 text-emerald-700" : liveStatus.tone === "stale" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-500"}`}>
+                                                <Circle className={`h-2 w-2 ${bus.online ? "fill-emerald-500 text-emerald-500" : liveStatus.tone === "stale" ? "fill-amber-500 text-amber-500" : "fill-slate-400 text-slate-400"}`} /> {liveStatus.label}
                                             </span>
                                         </div>
                                         <div className="space-y-0.5 text-[11px] text-slate-500">
-                                            {bus.busPlate && <p className="flex items-center gap-1.5"><RouteIcon className="h-3 w-3" /> {bus.busPlate}</p>}
-                                            {bus.driverName && <p className="flex items-center gap-1.5"><User className="h-3 w-3" /> {bus.driverName}{bus.coDriver ? ` · ${bus.coDriver}` : ""}</p>}
-                                            <p className="flex items-center gap-1.5"><Clock className="h-3 w-3" /> Last seen {ago(bus.lastSeen)}</p>
+                                            <p className="flex items-center gap-1.5"><RouteIcon className="h-3 w-3" /> Plate: {bus.busPlate || "Not assigned"}</p>
+                                            <p className="flex items-center gap-1.5"><User className="h-3 w-3" /> {bus.driverName || "Driver not assigned"}{bus.coDriver ? ` · ${bus.coDriver}` : ""}</p>
+                                            {bus.tripState && <p className="font-bold text-amber-700">Trip {bus.tripState}</p>}
+                                            <p className="flex items-center gap-1.5"><Clock className="h-3 w-3" /> Last GPS fix {ago(bus.lastSeen)}</p>
                                             {bus.lat != null && bus.lng != null && <p className="font-mono text-[10px]">{bus.lat.toFixed(5)}, {bus.lng.toFixed(5)}</p>}
                                             {(bus.studentCount > 0 || (bus.stops?.length ?? 0) > 0) && <p className="text-slate-400">{bus.studentCount || 0} students · {(bus.stops?.length ?? 0)} stops</p>}
                                         </div>
                                         <div className="mt-2 flex items-center gap-3 text-[11px] font-bold">
-                                            <span className="flex items-center gap-1 text-slate-600"><Gauge className="h-3 w-3" /> {kmh(bus.speed)}</span>
+                                            <span className="flex items-center gap-1 text-slate-600"><Gauge className="h-3 w-3" /> {bus.online && Number(bus.speed || 0) > 0.5 ? "Moving · " : "Speed · "}{kmh(bus.speed)}</span>
                                             {bus.battery != null && <span className="flex items-center gap-1 text-slate-600"><BatteryMedium className="h-3 w-3" /> {bus.battery}%</span>}
                                         </div>
-                                    </button>
-                                ))}
+                                    </button>;
+                                })}
                             </div>
                         </section>
 
@@ -150,7 +175,7 @@ export default function LiveTracking() {
                                 <Stat label="Battery" value={active.battery != null ? `${active.battery}%` : "—"} icon={<BatteryMedium className="h-3.5 w-3.5" />} />
                                 <Stat label="Last seen" value={ago(active.lastSeen)} icon={<Clock className="h-3.5 w-3.5" />} />
                                 <Stat label="GPS accuracy" value={active.accuracy != null ? `±${Math.round(active.accuracy)} m` : "—"} icon={<LocateFixed className="h-3.5 w-3.5" />} />
-                                <Stat label="Status" value={active.online ? "Online" : "Offline"} icon={<Circle className="h-3.5 w-3.5" />} />
+                                <Stat label="Status" value={busLiveStatus(active).label} icon={<Circle className="h-3.5 w-3.5" />} />
                             </div>
                             <div className="grid gap-4 p-5 sm:grid-cols-2">
                                 <div><p className="mb-1 text-[10px] font-black uppercase text-slate-400">Driver</p><p className="flex items-center gap-2 text-sm font-bold text-slate-700"><User className="h-4 w-4 text-slate-400" /> {active.driverName || "—"}</p>{active.driverPhone && <a href={`tel:${active.driverPhone}`} className="mt-1 flex items-center gap-1.5 text-xs font-bold text-[#5C67F2]"><Phone className="h-3 w-3" /> {active.driverPhone}</a>}</div>

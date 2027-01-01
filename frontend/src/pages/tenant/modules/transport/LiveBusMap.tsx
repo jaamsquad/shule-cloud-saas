@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from "react";
-import { MapContainer, Marker, Polyline, Popup, TileLayer, ZoomControl, useMap } from "react-leaflet";
+import { MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, ZoomControl, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import "./live-bus-map.css";
 
 type Bus = {
     busId: string;
@@ -16,21 +17,49 @@ type Bus = {
     speed?: number | null;
     heading?: number | null;
     accuracy?: number | null;
+    tripState?: "started" | "paused" | null;
+    tripStartedAt?: string | null;
 };
 
 const validCoordinate = (value: unknown, min: number, max: number): value is number =>
     typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 
-const shortLabel = (bus: Bus) => (bus.busPlate || bus.routeName || "BUS").replace(/[^a-z0-9]/gi, "").slice(0, 4).toUpperCase() || "BUS";
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[char] || char));
+
+export const busLiveStatus = (bus: Pick<Bus, "online" | "tripState">) => {
+    if (bus.online) return bus.tripState === "started"
+        ? { label: "LIVE · TRIP ACTIVE", tone: "live" }
+        : { label: "GPS LIVE", tone: "live" };
+    if (bus.tripState === "started") return { label: "TRIP ACTIVE · GPS STALE", tone: "stale" };
+    if (bus.tripState === "paused") return { label: "TRIP PAUSED", tone: "stale" };
+    return { label: "LAST KNOWN LOCATION", tone: "offline" };
+};
 
 function busIcon(bus: Bus, selected: boolean) {
-    const fill = selected ? "#4f46e5" : bus.online ? "#059669" : "#64748b";
-    const label = shortLabel(bus).replace(/[&<>"']/g, "");
+    const status = busLiveStatus(bus);
+    const statusColor = status.tone === "live" ? "#16a34a" : status.tone === "stale" ? "#f59e0b" : "#94a3b8";
+    const label = escapeHtml((bus.busPlate || bus.routeName || "School bus").trim().slice(0, 18));
+    const rotation = Number.isFinite(bus.heading) ? Number(bus.heading) - 90 : -90;
     return L.divIcon({
-        className: "shule-bus-marker",
-        html: `<div style="display:flex;align-items:center;justify-content:center;min-width:48px;height:32px;padding:0 8px;background:${fill};color:white;border:2px solid white;border-radius:999px;box-shadow:0 2px 8px #0f172a55;font:800 11px/1 system-ui;white-space:nowrap">${label}</div>`,
-        iconSize: [56, 36],
-        iconAnchor: [28, 18],
+        className: "sc-live-bus-icon",
+        html: `<div class="sc-bus-marker-wrap ${selected ? "is-selected" : ""}">
+            <span class="sc-bus-status-dot ${bus.online ? "is-live" : ""}" style="--bus-status:${statusColor}"></span>
+            <svg class="sc-bus-vehicle" style="transform:rotate(${rotation}deg)" viewBox="0 0 56 40" role="img" aria-label="Yellow school bus">
+                <path d="M5 11a6 6 0 0 1 6-6h25a11 11 0 0 1 11 11v12H5z" fill="#f5c518" stroke="#805d00" stroke-width="2"/>
+                <path d="M35 6h2a10 10 0 0 1 10 10v3H35z" fill="#dbeafe" stroke="#805d00" stroke-width="1.5"/>
+                <rect x="10" y="10" width="7" height="8" rx="1" fill="#bfdbfe" stroke="#805d00" stroke-width="1"/>
+                <rect x="20" y="10" width="7" height="8" rx="1" fill="#bfdbfe" stroke="#805d00" stroke-width="1"/>
+                <rect x="29" y="10" width="5" height="8" rx="1" fill="#bfdbfe" stroke="#805d00" stroke-width="1"/>
+                <path d="M6 22h41v5H6z" fill="#eab308"/><path d="M4 28h44" stroke="#422006" stroke-width="2"/>
+                <circle cx="15" cy="29" r="5" fill="#1f2937" stroke="#f8fafc" stroke-width="1.5"/><circle cx="39" cy="29" r="5" fill="#1f2937" stroke="#f8fafc" stroke-width="1.5"/>
+                <circle cx="48" cy="22" r="2" fill="#fef3c7"/>
+            </svg>
+            <span class="sc-bus-plate">${label}</span>
+        </div>`,
+        iconSize: [104, 72],
+        iconAnchor: [52, 36],
     });
 }
 
@@ -92,18 +121,23 @@ export default function LiveBusMap({
                         <Popup>
                             <div className="min-w-40 text-sm">
                                 <b className="block text-slate-900">{bus.routeName || "School bus"}</b>
-                                {bus.busPlate && <span className="block text-slate-600">{bus.busPlate}</span>}
+                                <span className="block text-slate-600">Plate: {bus.busPlate || "Not assigned"}</span>
                                 {bus.driverName && <span className="block text-slate-600">Driver: {bus.driverName}</span>}
-                                {bus.accuracy != null && <span className="block text-slate-600">GPS accuracy: ±{Math.round(bus.accuracy)} m</span>}
-                                <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${bus.online ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
-                                    {bus.online ? "Online" : "Last known location"}
+                                <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${bus.online ? "bg-emerald-100 text-emerald-700" : bus.tripState === "started" || bus.tripState === "paused" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
+                                    {busLiveStatus(bus).label}
                                 </span>
+                                <span className="mt-1 block text-slate-600">{bus.online && Number(bus.speed || 0) > 0.5 ? `Moving · ${Math.round(Number(bus.speed) * 3.6)} km/h` : bus.online ? "GPS updating · stopped" : "Movement unavailable until GPS updates"}</span>
+                                {bus.accuracy != null && <span className="block text-slate-600">GPS accuracy: ±{Math.round(bus.accuracy)} m</span>}
                                 {bus.lastSeen && <span className="mt-1 block text-xs text-slate-500">Updated {new Date(bus.lastSeen).toLocaleTimeString()}</span>}
                             </div>
                         </Popup>
+                        <Tooltip direction="bottom" offset={[0, 28]} permanent={bus.busId === selectedBusId} opacity={1} className="sc-bus-marker-tooltip">
+                            <span className="font-extrabold">{bus.busPlate || bus.routeName || "School bus"}</span>
+                            {bus.busId === selectedBusId && <span className="block">{bus.driverName || "Driver not assigned"} · {busLiveStatus(bus).label}</span>}
+                        </Tooltip>
                     </Marker>
                 ))}
-                {selectedBusId && trailPoints.length > 1 && <Polyline positions={trailPoints} pathOptions={{ color: "#4f46e5", weight: 4, opacity: 0.8 }} />}
+                {selectedBusId && trailPoints.length > 1 && <Polyline positions={trailPoints} pathOptions={{ color: "#eab308", weight: 5, opacity: 0.9 }} />}
             </MapContainer>
             {!located.length && (
                 <div className="pointer-events-none absolute inset-0 z-[500] flex items-center justify-center p-6">

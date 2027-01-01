@@ -268,7 +268,7 @@ router.post('/tracker/location', authed(async (req, res, me) => {
     // Keep a single "latest" doc per bus for quick reads.
     await database.collection('bus_positions').updateOne(
         { busId: doc.busId || me.id },
-        { $set: { ...doc, updatedAt: new Date() } },
+        { $set: { ...doc, updatedAt: new Date(), source: 'live' } },
         { upsert: true },
     );
     res.json({ ok: true });
@@ -286,7 +286,24 @@ router.post('/tracker/location/batch', authed(async (req, res, me) => {
         battery: Number(p.battery || 0),
         at: p.timestamp ? new Date(Number(p.timestamp)) : new Date(),
     }));
-    await db(req).collection('bus_locations').insertMany(docs);
+    const database = db(req);
+    await database.collection('bus_locations').insertMany(docs);
+    // Offline GPS batches must also move the latest-position snapshot used by
+    // the admin map. Keep only the newest point per bus from this batch.
+    const latestByBus = new Map<string, (typeof docs)[number]>();
+    for (const point of docs) {
+        const busId = point.busId || me.id;
+        const previous = latestByBus.get(busId);
+        if (!previous || point.at.getTime() >= previous.at.getTime()) {
+            latestByBus.set(busId, { ...point, busId });
+        }
+    }
+    const receivedAt = new Date();
+    await Promise.all([...latestByBus].map(([busId, point]) => database.collection('bus_positions').updateOne(
+        { busId },
+        { $set: { ...point, busId, updatedAt: receivedAt, source: 'offline-replay' } },
+        { upsert: true },
+    )));
     res.json({ ok: true, saved: docs.length });
 }));
 
@@ -520,9 +537,9 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
         const staffFilters: any[] = [];
         if (objectDriverIds.length) staffFilters.push({ _id: { $in: objectDriverIds } });
         if (driverNames.length) staffFilters.push({ employeeName: { $in: driverNames } }, { name: { $in: driverNames } });
-        const [positions, staff, studentCounts] = await Promise.all([
+        const [positions, staff, studentCounts, activeTrips] = await Promise.all([
             database.collection('bus_positions').find({}, { projection: {
-                busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, accuracy: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1,
+                busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, accuracy: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1, source: 1,
             } }).toArray().catch(() => []),
             staffFilters.length ? database.collection('staff').find({ $or: staffFilters }, { projection: {
                 employeeName: 1, name: 1, firstName: 1, lastName: 1, phone: 1, photo: 1, avatar: 1, staffPhoto: 1,
@@ -531,6 +548,8 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 { $match: { transportZone: { $nin: [null, ''] } } },
                 { $group: { _id: { $toLower: '$transportZone' }, count: { $sum: 1 } } },
             ]).toArray().catch(() => []),
+            database.collection('driver_trips').find({ state: { $in: ['started', 'paused'] } })
+                .sort({ createdAt: -1 }).limit(100).toArray().catch(() => []),
         ]);
         const now = Date.now();
         const nrm = (v: any) => String(v || '').toLowerCase().trim();
@@ -546,16 +565,23 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
         // Students-per-zone so the card can show how many each driver delivers to.
         const studentsByZone: Record<string, number> = {};
         studentCounts.forEach((row: any) => { const zoneName = nrm(row._id); if (zoneName) studentsByZone[zoneName] = Number(row.count) || 0; });
+        const tripByRoute: Record<string, any> = {};
+        activeTrips.forEach((trip: any) => {
+            const routeId = String(trip.routeId || '');
+            if (routeId && !tripByRoute[routeId]) tripByRoute[routeId] = trip;
+        });
 
         // One row per transport zone (= a bus/route). Attach live position if any.
         const rows = zones.map((z: any) => {
             // The driver app reports busId = the zone _id (see driver route/tracker).
             const pos = posByBus[String(z._id)] || posByBus[String(z.busId || '')] || null;
             const updatedAt = pos?.updatedAt ? new Date(pos.updatedAt).getTime() : (pos?.at ? new Date(pos.at).getTime() : 0);
-            const online = updatedAt > 0 && (now - updatedAt) < ONLINE_WINDOW_MS;
+            const online = pos?.source !== 'offline-replay' && updatedAt > 0 && (now - updatedAt) < ONLINE_WINDOW_MS;
             // Resolve the driver by id, else by the name stored on the zone.
             const driver = (z.driverId && staffById[String(z.driverId)]) || (z.driver && staffByName[nrm(z.driver)]) || null;
             const driverName = z.driver || (driver ? (driver.employeeName || driver.name) : '') || '';
+            const trip = tripByRoute[String(z._id)] || activeTrips.find((candidate: any) =>
+                !candidate.routeId && z.driverId && String(candidate.driverId || '') === String(z.driverId));
             const stops = Array.isArray(z.stops) ? z.stops : [];
             return {
                 busId: String(z._id),
@@ -568,7 +594,7 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 studentCount: studentsByZone[nrm(z.name)] || 0,
                 stops: stops.map((s: any) => ({ name: s.name || '', fee: s.fee ?? null })),
                 online,
-                lastSeen: updatedAt ? new Date(updatedAt).toISOString() : null,
+                lastSeen: pos?.at ? new Date(pos.at).toISOString() : (updatedAt ? new Date(updatedAt).toISOString() : null),
                 lat: pos?.lat ?? null,
                 lng: pos?.lng ?? null,
                 speed: pos?.speed ?? null,      // m/s
@@ -576,6 +602,8 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 accuracy: pos?.accuracy ?? null, // metres, reported by the driver's GPS fix
                 battery: pos?.battery ?? null,
                 tripId: pos?.tripId || null,
+                tripState: trip?.state || null,
+                tripStartedAt: trip?.startedAt || null,
             };
         });
         // Buses that have reported but aren't tied to a zone (defensive).
@@ -586,11 +614,12 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 rows.push({
                     busId: String(p.busId), routeName: 'Unassigned', busPlate: '',
                     driverName: '', driverPhone: '', driverPhoto: null, coDriver: '', studentCount: 0, stops: [],
-                    online: updatedAt > 0 && (now - updatedAt) < ONLINE_WINDOW_MS,
-                    lastSeen: updatedAt ? new Date(updatedAt).toISOString() : null,
+                    online: p.source !== 'offline-replay' && updatedAt > 0 && (now - updatedAt) < ONLINE_WINDOW_MS,
+                    lastSeen: p.at ? new Date(p.at).toISOString() : (updatedAt ? new Date(updatedAt).toISOString() : null),
                     lat: p.lat ?? null, lng: p.lng ?? null, speed: p.speed ?? null, heading: p.heading ?? null,
                     accuracy: p.accuracy ?? null,
                     battery: p.battery ?? null, tripId: p.tripId || null,
+                    tripState: null, tripStartedAt: null,
                 });
             }
         });

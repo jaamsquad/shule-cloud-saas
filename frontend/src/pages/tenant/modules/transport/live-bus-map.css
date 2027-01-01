@@ -1,0 +1,94 @@
+.leaflet-marker-icon.sc-live-bus-icon {
+  background: transparent;
+  border: 0;
+  transition: transform 1.6s linear !important;
+  z-index: 600;
+}
+
+.sc-bus-marker-wrap {
+  position: relative;
+  display: flex;
+  width: 104px;
+  height: 72px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.sc-bus-vehicle {
+  width: 54px;
+  height: 40px;
+  overflow: visible;
+  filter: drop-shadow(0 2px 3px rgb(15 23 42 / 35%));
+  transition: transform 1.4s ease-out;
+}
+
+.sc-bus-plate {
+  max-width: 94px;
+  overflow: hidden;
+  margin-top: -1px;
+  padding: 2px 6px;
+  border: 1px solid white;
+  border-radius: 999px;
+  background: #172033;
+  color: white;
+  font: 800 9px/1.2 system-ui, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: 0 2px 5px rgb(15 23 42 / 30%);
+}
+
+.sc-bus-status-dot {
+  position: absolute;
+  top: 7px;
+  right: 24px;
+  width: 11px;
+  height: 11px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--bus-status, #94a3b8);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 35%);
+}
+
+.sc-bus-status-dot.is-live::after {
+  position: absolute;
+  inset: -5px;
+  border: 2px solid var(--bus-status, #16a34a);
+  border-radius: 50%;
+  content: "";
+  animation: sc-bus-live-pulse 1.8s ease-out infinite;
+}
+
+.sc-bus-marker-wrap.is-selected .sc-bus-vehicle {
+  filter: drop-shadow(0 2px 5px rgb(15 23 42 / 55%));
+}
+
+.sc-bus-marker-tooltip {
+  border: 0 !important;
+  border-radius: 9px !important;
+  background: #172033 !important;
+  color: white !important;
+  font: 11px/1.45 system-ui, sans-serif !important;
+  box-shadow: 0 3px 12px rgb(15 23 42 / 28%) !important;
+}
+
+.sc-bus-marker-tooltip::before {
+  border-top-color: #172033 !important;
+}
+
+@keyframes sc-bus-live-pulse {
+  0% { transform: scale(.45); opacity: .85; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaflet-marker-icon.sc-live-bus-icon,
+  .sc-bus-vehicle {
+    transition: none !important;
+  }
+
+  .sc-bus-status-dot.is-live::after {
+    animation: none;
+  }
+}
