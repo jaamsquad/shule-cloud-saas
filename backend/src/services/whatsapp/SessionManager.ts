@@ -256,7 +256,8 @@ class WhatsAppSessionManager extends EventEmitter {
                     const senderJid: string | null = isGroup ? String(msg?.key?.participant || '') || null : null;
                     const senderJidAlt: string | null = isGroup ? String(msg?.key?.participantAlt || '') || null : null;
                     const content = msg?.message || {};
-                    const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || '';
+                    const interactiveReply = (baileys as any).getInteractiveResponse?.(msg);
+                    const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || content.buttonsResponseMessage?.selectedDisplayText || content.listResponseMessage?.title || interactiveReply?.text || '';
                     const messageType = Object.keys(content)[0]?.replace(/Message$/, '') || 'text';
 
                     // A message we received but couldn't decrypt arrives with no
@@ -305,6 +306,7 @@ class WhatsAppSessionManager extends EventEmitter {
                                     db: session.db, schoolId,
                                     phone: String(inboxMessage.phone), text: String(inboxMessage.text),
                                     messageId: String(inboxMessage.messageId || ''),
+                                    selectionId: interactiveReply?.id ? String(interactiveReply.id) : undefined,
                                     accountProvider: inboxMessage.accountProvider,
                                     accountId: inboxMessage.accountId,
                                     chatJid: inboxMessage.chatJid,
@@ -514,6 +516,64 @@ class WhatsAppSessionManager extends EventEmitter {
         recordWhatsAppMessage(s.db, {
             messageId: sent?.key?.id, phone: jid, chatJid: jid, text, direction: 'outbound', status: 'sent',
             accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr', accountId: schoolId,
+        }).catch(() => {});
+        return { id: sent?.key?.id };
+    }
+
+    /** Send a native WhatsApp single-select list through the school's existing QR session. */
+    async sendList(
+        schoolId: string,
+        toPhone: string,
+        list: {
+            title?: string;
+            body: string;
+            buttonText: string;
+            footer?: string;
+            sections: Array<{ title?: string; rows: Array<{ id: string; title: string; description?: string }> }>;
+        },
+        fallbackAddress?: string,
+        inboxText = list.body,
+    ): Promise<{ id?: string }> {
+        let s = this.sessions.get(schoolId);
+        if (!s || s.status !== 'connected' || !s.sock) {
+            const stored = await this.getStatus(schoolId);
+            const canReconnect = stored.status === 'connected' || s?.connecting || s?.status === 'reconnecting';
+            if (canReconnect) {
+                if (!s?.connecting) await this.connect(schoolId);
+                await this.waitForConnected(schoolId, 12_000);
+                s = this.sessions.get(schoolId);
+            }
+        }
+        if (!s || s.status !== 'connected' || !s.sock) {
+            throw new Error('WhatsApp QR session is not connected. Reconnect the school account, then try again.');
+        }
+
+        const toJid = (address: string) => /^(?:[\d-]+)(?::\d+)?@(s\.whatsapp\.net|lid|g\.us)$/i.test(address)
+            ? address
+            : `${address.replace(/[^\d]/g, '')}@s.whatsapp.net`;
+        const jid = toJid(String(toPhone || '').trim());
+        if (!/^\d[\d:-]*@(s\.whatsapp\.net|lid)$/i.test(jid)) {
+            throw new Error('WhatsApp list menus can only be sent to a one-to-one chat.');
+        }
+
+        let sent: any;
+        try {
+            sent = await s.sock.sendMessage(jid, { list });
+        } catch (primaryError: any) {
+            const alternate = fallbackAddress ? toJid(String(fallbackAddress).trim()) : '';
+            if (!alternate || alternate === jid || !/@lid$/i.test(jid)) throw primaryError;
+            logEvent(schoolId, 'send_retry', { reason: primaryError?.message || 'primary address rejected', addressType: 'lid_to_phone_alias' });
+            try {
+                sent = await s.sock.sendMessage(alternate, { list });
+            } catch (fallbackError: any) {
+                throw new Error(`WhatsApp rejected both the chat address and its phone alias: ${fallbackError?.message || primaryError?.message || 'send failed'}`);
+            }
+        }
+
+        this.emitTo(schoolId, 'message_sent', { to: jid, text: inboxText, messageType: 'list' });
+        recordWhatsAppMessage(s.db, {
+            messageId: sent?.key?.id, phone: jid, chatJid: jid, text: inboxText, direction: 'outbound', status: 'sent',
+            messageType: 'list', accountProvider: schoolId === 'platform' ? 'platform_qr' : 'qr', accountId: schoolId,
         }).catch(() => {});
         return { id: sent?.key?.id };
     }

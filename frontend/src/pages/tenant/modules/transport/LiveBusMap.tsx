@@ -8,11 +8,11 @@ import {
     Popup,
     ScaleControl,
     setWorkerUrl,
-    type GeoJSONSource,
     type StyleSpecification,
 } from "maplibre-gl";
 import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { Feature, FeatureCollection, LineString } from "geojson";
+import { registerLiveRouteOverlay, updateLiveRouteOverlay } from "./liveRouteOverlay";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./live-bus-map.css";
 
@@ -156,6 +156,8 @@ export default function LiveBusMap({
     const fallbackTimerRef = useRef<number | null>(null);
     const fallbackTimerDelayRef = useRef<number | null>(null);
     const fallbackAttemptedRef = useRef(false);
+    const loggedMapErrorsRef = useRef(new Set<string>());
+    const loggedRouteErrorRef = useRef('');
     const routeCacheRef = useRef(new Map<string, { geometry: number[][]; distanceKm: number; durationMinutes: number; instructions: RoadRouteInstruction[] }>());
     const [styleMode, setStyleMode] = useState<"light" | "dark">("light");
     const [basemapFallback, setBasemapFallback] = useState(false);
@@ -173,6 +175,23 @@ export default function LiveBusMap({
         validPoint(schoolLocation) ? `${schoolLocation!.lat},${schoolLocation!.lng}` : "school-none",
         validStops.map(({ stop }) => `${stop.lat},${stop.lng}`).join(";"),
     ].join("|"), [selectedBusId, locatedBuses, schoolLocation, validStops]);
+
+    const updateRouteSource = (map: MapLibreMap) => {
+        if (mapRef.current !== map || !routeSourceReadyRef.current || !map.isStyleLoaded()) return;
+        try {
+            if (!updateLiveRouteOverlay(map, routeDataRef.current)) {
+                routeSourceReadyRef.current = false;
+                return;
+            }
+        } catch (error: any) {
+            routeSourceReadyRef.current = false;
+            const message = String(error?.message || error || "Could not update the live route.");
+            if (loggedRouteErrorRef.current !== message) {
+                loggedRouteErrorRef.current = message;
+                console.warn("MapLibre live route update failed", message);
+            }
+        }
+    };
 
     useEffect(() => {
         if (!containerRef.current || mapRef.current) return;
@@ -196,17 +215,21 @@ export default function LiveBusMap({
         mapRef.current = map;
 
         const ensureRouteLayer = () => {
-            if (!map.getSource("shulecloud-live-route")) {
-                map.addSource("shulecloud-live-route", { type: "geojson", data: routeDataRef.current });
+            if (mapRef.current !== map || !map.isStyleLoaded()) return;
+            try {
+                if (!registerLiveRouteOverlay(map, routeDataRef.current)) return;
+                routeSourceReadyRef.current = true;
+                loggedRouteErrorRef.current = '';
+                setBasemapError("");
+            } catch (error: any) {
+                routeSourceReadyRef.current = false;
+                const message = String(error?.message || error || 'Could not register the live route overlay.');
+                if (loggedRouteErrorRef.current !== message) {
+                    loggedRouteErrorRef.current = message;
+                    console.warn('MapLibre live route overlay could not be registered', message);
+                }
+                setBasemapError(message);
             }
-            if (!map.getLayer("shulecloud-live-route-shadow")) {
-                map.addLayer({ id: "shulecloud-live-route-shadow", type: "line", source: "shulecloud-live-route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 10, "line-opacity": 0.95 } });
-            }
-            if (!map.getLayer("shulecloud-live-route-line")) {
-                map.addLayer({ id: "shulecloud-live-route-line", type: "line", source: "shulecloud-live-route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2878ed", "line-width": 5, "line-opacity": 0.95 } });
-            }
-            routeSourceReadyRef.current = true;
-            (map.getSource("shulecloud-live-route") as GeoJSONSource | undefined)?.setData(routeDataRef.current);
         };
         const clearFallbackTimer = () => {
             if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
@@ -217,9 +240,10 @@ export default function LiveBusMap({
             if (mapRef.current !== map || fallbackAttemptedRef.current) return;
             clearFallbackTimer();
             fallbackAttemptedRef.current = true;
+            routeSourceReadyRef.current = false;
             setBasemapError(message);
             setBasemapFallback(true);
-            map.setStyle(OSM_RASTER_FALLBACK);
+            map.setStyle(OSM_RASTER_FALLBACK, { diff: false });
         };
         const scheduleRasterFallback = (message: string, delay = 2_500) => {
             setBasemapError(message);
@@ -231,8 +255,10 @@ export default function LiveBusMap({
         };
         map.on("style.load", () => {
             clearFallbackTimer();
-            ensureRouteLayer();
-            setBasemapError("");
+            loggedMapErrorsRef.current.clear();
+            if (map.isStyleLoaded()) ensureRouteLayer();
+            else map.once("idle", ensureRouteLayer);
+            if (routeSourceReadyRef.current) setBasemapError("");
             fallbackTimerDelayRef.current = 10_000;
             fallbackTimerRef.current = window.setTimeout(() => {
                 if (!map.areTilesLoaded()) {
@@ -243,15 +269,20 @@ export default function LiveBusMap({
             }, 10_000);
             map.once("idle", clearFallbackTimer);
         });
+        map.on("idle", () => updateRouteSource(map));
         map.on("error", (event) => {
             // GPS markers still work when third-party map requests fail. Surface
             // that separately, then recover with the OSM raster map if vector tiles
             // cannot load from the current network.
-            const message = event.error?.message || "The map style or tiles could not be loaded.";
-            console.warn("MapLibre style/tile request failed", message);
+            const error = event.error;
+            if ((error as any)?.name === 'AbortError') return;
+            const message = error?.message || "The map style or tiles could not be loaded.";
+            if (!loggedMapErrorsRef.current.has(message)) {
+                loggedMapErrorsRef.current.add(message);
+                console.warn("MapLibre style/tile request failed", message);
+            }
             scheduleRasterFallback(message);
         });
-        map.on("load", ensureRouteLayer);
         // Some proxies keep a blocked style request pending without emitting a
         // useful error. Don't leave the user on an empty canvas indefinitely.
         fallbackTimerDelayRef.current = 10_000;
@@ -373,9 +404,7 @@ export default function LiveBusMap({
             routeDataRef.current = routeCollection(fallbackCoordinates);
             setRouteSourceLabel(fallbackCoordinates.length > 1 ? "gps" : "none");
         }
-        if (routeSourceReadyRef.current && routeSourceLabel !== "road") {
-            (map.getSource("shulecloud-live-route") as GeoJSONSource | undefined)?.setData(routeDataRef.current);
-        }
+        if (routeSourceLabel !== "road") updateRouteSource(map);
     }, [gpsCoordinates, selectedBus?.lat, selectedBus?.lng, routeSourceLabel]);
 
     useEffect(() => {
@@ -390,7 +419,7 @@ export default function LiveBusMap({
         const cache = routeCacheRef.current.get(routeKey);
         if (cache) {
             routeDataRef.current = routeCollection(cache.geometry);
-            if (routeSourceReadyRef.current) (map.getSource("shulecloud-live-route") as GeoJSONSource | undefined)?.setData(routeDataRef.current);
+            updateRouteSource(map);
             const summary = { distanceKm: cache.distanceKm, durationMinutes: cache.durationMinutes, instructions: cache.instructions, source: "osrm" as const };
             setRouteSummary(summary); setRouteSourceLabel("road"); onRoadRoute?.(summary);
             return;
@@ -425,7 +454,7 @@ export default function LiveBusMap({
                 };
                 routeCacheRef.current.set(routeKey, value);
                 routeDataRef.current = routeCollection(value.geometry);
-                if (routeSourceReadyRef.current) (map.getSource("shulecloud-live-route") as GeoJSONSource | undefined)?.setData(routeDataRef.current);
+                updateRouteSource(map);
                 const summary = { distanceKm: value.distanceKm, durationMinutes: value.durationMinutes, instructions: value.instructions, source: "osrm" as const };
                 setRouteSummary(summary); setRouteSourceLabel("road"); onRoadRoute?.(summary);
             } catch (error: any) {
@@ -465,13 +494,15 @@ export default function LiveBusMap({
         setBasemapError("");
         if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
         fallbackTimerDelayRef.current = 10_000;
-        map.setStyle(next === "light" ? LIGHT_STYLE : DARK_STYLE);
+        routeSourceReadyRef.current = false;
+        map.setStyle(next === "light" ? LIGHT_STYLE : DARK_STYLE, { diff: false });
         fallbackTimerRef.current = window.setTimeout(() => {
             if (!map.isStyleLoaded()) {
                 setBasemapError("The vector map did not finish loading. Trying the OpenStreetMap fallback.");
                 fallbackAttemptedRef.current = true;
                 setBasemapFallback(true);
-                map.setStyle(OSM_RASTER_FALLBACK);
+                routeSourceReadyRef.current = false;
+                map.setStyle(OSM_RASTER_FALLBACK, { diff: false });
             }
         }, 10_000);
     };
@@ -484,13 +515,15 @@ export default function LiveBusMap({
         setBasemapError("");
         if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
         fallbackTimerDelayRef.current = 10_000;
-        map.setStyle(styleMode === "light" ? LIGHT_STYLE : DARK_STYLE);
+        routeSourceReadyRef.current = false;
+        map.setStyle(styleMode === "light" ? LIGHT_STYLE : DARK_STYLE, { diff: false });
         fallbackTimerRef.current = window.setTimeout(() => {
             if (!map.isStyleLoaded()) {
                 fallbackAttemptedRef.current = true;
                 setBasemapFallback(true);
                 setBasemapError("The vector map did not finish loading. Trying the OpenStreetMap fallback.");
-                map.setStyle(OSM_RASTER_FALLBACK);
+                routeSourceReadyRef.current = false;
+                map.setStyle(OSM_RASTER_FALLBACK, { diff: false });
             }
         }, 10_000);
     };

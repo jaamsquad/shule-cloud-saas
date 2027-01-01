@@ -2,12 +2,15 @@ import { createHash } from 'crypto';
 import { Db, ObjectId } from 'mongodb';
 import { getCommSettings, sendWhatsApp } from '../communications.service';
 import { normalizeWhatsAppPhone } from './inbox.service';
+import { getMetaDb } from '../../lib/mongodb';
+import { resolveWhatsAppMenuSelection } from './menu-selection';
 
 type InboundWhatsAppAutomation = {
     db: Db;
     schoolId: string;
     phone: string;
     text: string;
+    selectionId?: string;
     messageId?: string;
     accountProvider?: string | null;
     accountId?: string | null;
@@ -17,16 +20,39 @@ type InboundWhatsAppAutomation = {
 };
 
 const MAX_WHATSAPP_TEXT = 4096;
-const MENU = [
-    'Hello, welcome to the school WhatsApp assistant. Reply with a number:',
-    '1. Fee balance',
-    '2. Fee statement',
-    '3. Exam results (a staff member will follow up)',
-    '4. Apply for admission',
-    '5. Talk to school staff',
+const MENU_BODY = [
+    '*Welcome to ShuleCloud!*',
     '',
-    'Type MENU at any time to see these options again, or STOP to pause automated replies.',
+    'How can we assist you today?',
+    '',
+    '1. School Fees',
+    '2. Student Performance',
+    '3. Attendance',
+    '4. Transport / Live Bus Tracking',
+    '5. School Announcements',
+    '6. School Calendar',
+    '7. Contact School Administration',
 ].join('\n');
+const MENU = [MENU_BODY, '', 'Reply with a number to choose. You can still send ADMISSION or STAFF.', 'Reply MENU any time, or STOP to pause automated replies.'].join('\n');
+
+const INTERACTIVE_MENU = {
+    title: 'Welcome to ShuleCloud!',
+    body: `${MENU_BODY}\n\nTap "Choose a service" below, or reply with a number.`,
+    buttonText: 'Choose a service',
+    footer: 'Reply MENU to see services again',
+    sections: [{
+        title: 'School services',
+        rows: [
+            { id: 'school_fees', title: 'School Fees' },
+            { id: 'student_performance', title: 'Student Performance' },
+            { id: 'attendance', title: 'Attendance' },
+            { id: 'transport', title: 'Transport', description: 'Live Bus Tracking' },
+            { id: 'announcements', title: 'School Announcements' },
+            { id: 'calendar', title: 'School Calendar' },
+            { id: 'administration', title: 'School Admin Contact', description: 'Contact School Administration' },
+        ],
+    }],
+};
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const clean = (value: unknown, max = 160) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -45,6 +71,31 @@ async function sendReply(input: InboundWhatsAppAutomation, message: string): Pro
     if (!result.some(row => row.status === 'sent')) {
         throw new Error(result.find(row => row.error)?.error || 'WhatsApp automatic reply could not be sent');
     }
+}
+
+async function sendMenu(input: InboundWhatsAppAutomation): Promise<void> {
+    await setSession(input.db, input.phone, 'menu', { draft: null, handoffReason: null, studentId: null, studentName: null });
+    if (input.accountProvider === 'qr' && (!input.accountId || input.accountId === input.schoolId)) {
+        try {
+            const settings = await getCommSettings(input.db);
+            if (settings.whatsappAccountMode !== 'platform') {
+                const { whatsAppManager } = await import('./SessionManager');
+                const recipient = input.chatJid || input.phone;
+                const sent = await whatsAppManager.sendList(input.schoolId, recipient, INTERACTIVE_MENU, input.chatJidAlt || undefined, MENU);
+                await input.db.collection<any>('whatsapp_logs').insertOne({
+                    to: input.phone, message: MENU, status: 'sent', messageId: sent.id || null,
+                    channel: 'whatsapp', provider: 'qr', audience: 'whatsapp_automation', createdAt: new Date(),
+                }).catch(() => {});
+                return;
+            }
+        } catch (error: any) {
+            console.warn('[WhatsApp automation] native menu unavailable; using numbered text fallback', {
+                schoolId: input.schoolId,
+                reason: String(error?.message || error).slice(0, 240),
+            });
+        }
+    }
+    await sendReply(input, MENU);
 }
 
 async function setSession(db: Db, phone: string, state: string, fields: Record<string, unknown> = {}) {
@@ -138,7 +189,14 @@ async function sendFeeReply(input: InboundWhatsAppAutomation, student: any, want
         return;
     }
     const fees = await getFeeData(input.db, student);
+    const paymentAccounts = await input.db.collection<any>('fee_accounts').find({}).limit(5).toArray().catch(() => []);
     const label = `${studentNameOf(student)}${student.registrationNo || student.regNo || student.admNo || student.admissionNo ? ` (${student.registrationNo || student.regNo || student.admNo || student.admissionNo})` : ''}`;
+    const paymentLines = (paymentAccounts as any[]).filter(account => account && account.enabled !== false && account.isActive !== false)
+        .map(account => [
+            [clean(account.bankName, 80), clean(account.accountNumber || account.accountNo, 80) ? `Account ${clean(account.accountNumber || account.accountNo, 80)}` : ''].filter(Boolean).join(' - '),
+            clean(account.branchAddress || account.branch, 100),
+            clean(account.instructions, 180),
+        ].filter(Boolean).join(' | ')).filter(Boolean).slice(0, 3);
     if (!wantStatement) {
         const lines = [
             'School fee balance',
@@ -148,7 +206,11 @@ async function sendFeeReply(input: InboundWhatsAppAutomation, student: any, want
             `Payments recorded: ${money(fees.paid)}`,
             ...(fees.credit ? [`Available fee credit: ${money(fees.credit)}`] : []),
             `Outstanding balance: ${money(fees.balance)}`,
-            'Reply MENU to request a statement or speak with school staff.',
+            '',
+            'Payment information:',
+            ...(paymentLines.length ? paymentLines : ['Use the payment instructions on the student invoice or contact school administration.']),
+            'Please include the student admission number as the payment reference.',
+            'Reply STATEMENT for a detailed statement, or MENU to choose another service.',
         ];
         await setSession(input.db, input.phone, 'menu');
         await sendReply(input, lines.join('\n'));
@@ -161,6 +223,7 @@ async function sendFeeReply(input: InboundWhatsAppAutomation, student: any, want
         'School fee statement', `Student: ${label}`,
         ...(student.studentClass || student.currentClass ? [`Class: ${student.studentClass || student.currentClass}`] : []),
         `Total billed: ${money(fees.billed)} | Paid: ${money(fees.paid)} | Balance: ${money(fees.balance)}`,
+        ...(paymentLines.length ? ['', 'Payment information:', ...paymentLines] : []),
         ...(fees.credit ? [`Available fee credit: ${money(fees.credit)}`] : []),
         '',
         ...(invoiceLines.length ? invoiceLines : ['No fee invoices were found.']),
@@ -241,8 +304,179 @@ async function saveWhatsAppAdmission(db: Db, phone: string, draft: any) {
     return { applicationNo, studentId: String(studentId), duplicate: false };
 }
 
+function studentIdValues(student: any): any[] {
+    const id = String(student?._id || '');
+    return ObjectId.isValid(id) ? [id, new ObjectId(id)] : [id];
+}
+
+function studentLabel(student: any): string {
+    const admission = student.registrationNo || student.registrationNumber || student.regNo || student.admNo || student.admissionNo || student.admissionNumber;
+    return `${studentNameOf(student)}${admission ? ` (${admission})` : ''}`;
+}
+
+async function sendPerformanceReply(input: InboundWhatsAppAutomation, student: any): Promise<void> {
+    const exams = await input.db.collection<any>('exams').find({}).sort({ createdAt: -1 }).limit(30).toArray().catch(() => []);
+    const { resultSnapshot } = await import('../../lib/resultLink');
+    const blocks: string[] = [];
+    let length = 0;
+    for (const exam of exams as any[]) {
+        if (!ObjectId.isValid(String(exam?._id || ''))) continue;
+        const snapshot = await resultSnapshot(input.db, String(exam._id), String(student._id)).catch(() => null);
+        if (!snapshot) continue;
+        const period = [snapshot.term, snapshot.year].filter(Boolean).join(' ');
+        const subjects = snapshot.subjects.slice(0, 14).map((subject: any) =>
+            `${clean(subject.name || 'Subject', 48)}: ${subject.marks}/${subject.outOf} (${subject.pct}%, ${subject.grade})`);
+        const block = [
+            `${clean(snapshot.examTitle || 'Exam', 100)}${period ? ` - ${clean(period, 40)}` : ''}`,
+            `Mean: ${snapshot.meanPct}% (${snapshot.meanGrade})`,
+            ...subjects,
+            ...(snapshot.subjects.length > subjects.length ? [`${snapshot.subjects.length - subjects.length} more subjects in the school portal.`] : []),
+        ].join('\n');
+        if (length + block.length + 3 > 3_750) break;
+        blocks.push(block);
+        length += block.length + 3;
+        if (blocks.length >= 8) break;
+    }
+    await setSession(input.db, input.phone, 'menu');
+    if (!blocks.length) {
+        await sendReply(input, `Student performance\nStudent: ${studentLabel(student)}\n\nNo published academic results are available yet. Reply MENU to choose another service.`);
+        return;
+    }
+    const message = [
+        'Student performance', `Student: ${studentLabel(student)}`, '', ...blocks,
+        '', 'These are published school results. Reply MENU to choose another service.',
+    ].join('\n\n').slice(0, MAX_WHATSAPP_TEXT);
+    await sendReply(input, message);
+}
+
+async function sendAttendanceReply(input: InboundWhatsAppAutomation, student: any): Promise<void> {
+    const ids = studentIdValues(student);
+    const records = await input.db.collection<any>('student_attendance').find({
+        $or: [{ studentId: { $in: ids } }, { student_id: { $in: ids } }],
+    }).sort({ date: -1 }).limit(90).toArray().catch(() => []);
+    const rows = records as any[];
+    const present = rows.filter(row => /present/i.test(String(row.status || ''))).length;
+    const absent = rows.filter(row => /absent/i.test(String(row.status || ''))).length;
+    const rate = rows.length ? Math.round((present / rows.length) * 100) : 0;
+    const recent = rows.slice(0, 10).map(row =>
+        `${clean(row.date || 'Date not recorded', 24)}: ${clean(row.status || 'Present', 40)}${row.subject ? ` - ${clean(row.subject, 60)}` : ''}`);
+    const message = [
+        'Attendance summary', `Student: ${studentLabel(student)}`,
+        `Records reviewed: ${rows.length}${rows.length === 90 ? ' (latest 90)' : ''}`,
+        `Present: ${present} | Absent: ${absent} | Attendance rate: ${rate}%`,
+        '', 'Recent attendance:', ...(recent.length ? recent : ['No attendance records were found.']),
+        '', 'Reply MENU to choose another service.',
+    ].join('\n');
+    await setSession(input.db, input.phone, 'menu');
+    await sendReply(input, message);
+}
+
+function validConfiguredUrl(value: unknown): string {
+    const raw = clean(value, 500);
+    if (!raw) return '';
+    try {
+        const url = new URL(raw);
+        return ['https:', 'http:'].includes(url.protocol) ? url.toString() : '';
+    } catch { return ''; }
+}
+
+async function sendTransportReply(input: InboundWhatsAppAutomation, student: any): Promise<void> {
+    const settings = await input.db.collection<any>('transport_settings').findOne({}).catch(() => null);
+    const zoneName = clean(student.transportZone || student.transportRoute || student.busRoute || '', 100);
+    const zoneId = clean(student.transportZoneId || student.busId || '', 100);
+    const zoneQuery: any[] = [];
+    if (zoneId) {
+        zoneQuery.push({ _id: ObjectId.isValid(zoneId) ? new ObjectId(zoneId) : zoneId });
+        zoneQuery.push({ busId: zoneId });
+    }
+    if (zoneName) zoneQuery.push({ name: new RegExp(`^${escapeRegex(zoneName)}$`, 'i') }, { routeName: new RegExp(`^${escapeRegex(zoneName)}$`, 'i') });
+    const zone = zoneQuery.length
+        ? await input.db.collection<any>('transport_zones').findOne({ $or: zoneQuery }).catch(() => null)
+        : null;
+    const trackingUrl = [
+        settings?.liveTrackingUrl, settings?.trackingUrl, settings?.liveTrackingLink, settings?.trackingLink,
+        settings?.parentTrackingUrl, zone?.liveTrackingUrl, zone?.trackingUrl, zone?.liveTrackingLink, zone?.trackingLink,
+    ].map(validConfiguredUrl).find(Boolean) || '';
+    const lines = ['Transport / live bus tracking', `Student: ${studentLabel(student)}`];
+    if (zoneName || zone?.name || zone?.routeName) lines.push(`Route: ${zone?.name || zone?.routeName || zoneName}`);
+    if (trackingUrl) lines.push(`Tracking link: ${trackingUrl}`);
+    else lines.push('No shareable tracking link is configured for this school. Open the ShuleCloud Parent app and choose Bus Tracking.');
+    lines.push('', 'Reply MENU to choose another service.');
+    await setSession(input.db, input.phone, 'menu');
+    await sendReply(input, lines.join('\n'));
+}
+
+async function sendAnnouncementsReply(input: InboundWhatsAppAutomation): Promise<void> {
+    const announcements = await input.db.collection<any>('announcements').find({
+        audience: { $in: ['All', 'Parents', 'Guardians', 'Students', 'all', 'parents', 'guardians', 'students'] },
+    }).sort({ isPinned: -1, createdAt: -1 }).limit(10).toArray().catch(() => []);
+    const now = Date.now();
+    const visible = (announcements as any[]).filter(item => {
+        if (!item.expiryDate) return true;
+        const expiry = new Date(item.expiryDate).getTime();
+        return !Number.isFinite(expiry) || expiry >= now;
+    }).slice(0, 5);
+    const blocks = visible.map(item => [
+        `${item.isPinned ? '[Pinned] ' : ''}${clean(item.title || 'Announcement', 120)}`,
+        clean(item.message || item.body || item.text || 'No details provided.', 600),
+        item.createdAt ? clean(new Date(item.createdAt).toLocaleDateString('en-KE'), 24) : '',
+    ].filter(Boolean).join('\n'));
+    await setSession(input.db, input.phone, 'menu');
+    await sendReply(input, [
+        'Recent school announcements', '', ...(blocks.length ? blocks : ['There are no recent announcements for parents or students.']),
+        '', 'Reply MENU to choose another service.',
+    ].join('\n\n').slice(0, MAX_WHATSAPP_TEXT));
+}
+
+async function sendCalendarReply(input: InboundWhatsAppAutomation): Promise<void> {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi' }).format(new Date());
+    const eventDate = (value: unknown) => {
+        if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
+        return clean(value, 10);
+    };
+    const events = await input.db.collection<any>('calendar_events').find({ deletedAt: { $exists: false } })
+        .sort({ eventDate: 1, startTime: 1 }).limit(100).toArray().catch(() => []);
+    const upcoming = (events as any[]).filter(event => {
+        const date = eventDate(event.eventDate || event.date || event.startDate);
+        const audience = String(event.audience || 'organization').toLowerCase();
+        const visibility = String(event.visibility || 'organization').toLowerCase();
+        return date >= today && !/cancel|reject|draft|pending/i.test(String(event.status || ''))
+            && !/cancel|reject|draft|pending/i.test(String(event.approvalStatus || ''))
+            && ['organization', 'all', 'parents', 'guardians', 'students'].includes(audience)
+            && !['private', 'personal', 'staff'].includes(visibility)
+            && !event.class && !event.stream;
+    }).slice(0, 8);
+    const blocks = upcoming.map(event => {
+        const date = eventDate(event.eventDate || event.date || event.startDate);
+        return `${date}: ${clean(event.title || event.name || 'School event', 120)}${event.startTime ? ` at ${clean(event.startTime, 24)}` : ''}${event.venue || event.location ? ` - ${clean(event.venue || event.location, 120)}` : ''}`;
+    });
+    await setSession(input.db, input.phone, 'menu');
+    await sendReply(input, [
+        'Upcoming school calendar', '', ...(blocks.length ? blocks : ['There are no upcoming school events on the calendar.']),
+        '', 'Reply MENU to choose another service.',
+    ].join('\n'));
+}
+
+async function sendAdministrationReply(input: InboundWhatsAppAutomation): Promise<void> {
+    const profile = await input.db.collection<any>('school_profile').findOne({}).catch(() => null)
+        || await input.db.collection<any>('tenant_profile').findOne({}).catch(() => null)
+        || {};
+    let tenant: any = null;
+    if (ObjectId.isValid(input.schoolId)) {
+        tenant = await getMetaDb().collection<any>('Tenant').findOne({ _id: new ObjectId(input.schoolId) }).catch(() => null);
+    }
+    const name = clean(profile.name || profile.schoolName || profile.instituteName || tenant?.instituteName || tenant?.name, 120);
+    const phone = clean(profile.contactPhone || profile.phone || profile.mobile || profile.tel || tenant?.contactPhone || tenant?.phone || tenant?.adminPhone, 80);
+    const email = clean(profile.contactEmail || profile.email || tenant?.contactEmail || tenant?.email || tenant?.adminEmail, 140);
+    const address = clean(profile.address || profile.location || tenant?.address || tenant?.location, 180);
+    const lines = [name || 'School administration contact', ...(phone ? [`Phone: ${phone}`] : []), ...(email ? [`Email: ${email}`] : []), ...(address ? [`Address: ${address}`] : [])];
+    if (!phone && !email && !address) lines.push('The school has not configured public administration contact details. Send STAFF to leave a message in the school WhatsApp inbox.');
+    lines.push('', 'Reply MENU to choose another service.');
+    await setSession(input.db, input.phone, 'menu');
+    await sendReply(input, lines.join('\n'));
+}
+
 async function processIncoming(input: InboundWhatsAppAutomation, current: any, text: string) {
-    const normalized = text.toLowerCase();
     const state = String(current?.state || 'menu');
 
     if (/^(stop|unsubscribe|pause)$/i.test(text)) {
@@ -250,24 +484,21 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
         await sendReply(input, 'Automated replies are paused for this number. A staff member can still reply here. Send START to turn the assistant back on.');
         return;
     }
-    if (/^(start|menu|0)$/i.test(text) || state === 'paused' && /^(start|menu)$/i.test(text)) {
-        await setSession(input.db, input.phone, 'menu', { draft: null, handoffReason: null, studentId: null, studentName: null });
-        await sendReply(input, MENU);
+    if (/^(start|menu|0)[!.? ]*$/i.test(text) || state !== 'paused' && /^(hi|hello)[!.? ]*$/i.test(text)) {
+        await sendMenu(input);
         return;
     }
     if (state === 'paused') return;
     if (state === 'handoff' || state === 'admission_submitted') return;
 
-    const choose = (value: string) => {
-        if (/^(1|fee balance|balance)$/i.test(value)) return 'fee_balance';
-        if (/^(2|fee statement|statement)$/i.test(value)) return 'fee_statement';
-        if (/^(3|results?|exam results?)$/i.test(value)) return 'results';
-        if (/^(4|admission|admit|enrol|enroll)$/i.test(value)) return 'admission';
-        if (/^(5|staff|person|agent|human|talk to (a )?person)$/i.test(value)) return 'staff';
-        return '';
-    };
+    const awaitingStudentId = ['await_fee_id', 'await_statement_id', 'await_results_id', 'await_attendance_id', 'await_transport_id'].includes(state);
+    const sessionUpdatedAt = current?.updatedAt ? new Date(current.updatedAt).getTime() : 0;
+    if (awaitingStudentId && sessionUpdatedAt > 0 && Date.now() - sessionUpdatedAt > 30 * 60_000) {
+        await sendMenu(input);
+        return;
+    }
 
-    if (state === 'await_fee_id' || state === 'await_statement_id' || state === 'await_results_id') {
+    if (awaitingStudentId) {
         const student = await getStudentByAdmissionNumber(input.db, text);
         if (!student) {
             await sendReply(input, 'I could not find a student with that admission or registration number. Check the number and send it again, or type MENU to go back.');
@@ -280,9 +511,9 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
         }
         if (state === 'await_fee_id') return sendFeeReply(input, student, false);
         if (state === 'await_statement_id') return sendFeeReply(input, student, true);
-        await setSession(input.db, input.phone, 'handoff', { handoffReason: 'exam_results', studentId: String(student._id), studentName: studentNameOf(student), handoffAt: new Date() });
-        await sendReply(input, `Thank you. I have passed the exam result request for ${studentNameOf(student)} (${text}) to the school team. A staff member will follow up in this chat. Type MENU if you need another service.`);
-        return;
+        if (state === 'await_results_id') return sendPerformanceReply(input, student);
+        if (state === 'await_attendance_id') return sendAttendanceReply(input, student);
+        return sendTransportReply(input, student);
     }
 
     if (state === 'admission_name') {
@@ -346,28 +577,38 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
         return;
     }
 
-    const selection = choose(text);
+    const selection = resolveWhatsAppMenuSelection(input.selectionId || text);
     if (selection === 'fee_balance') {
         await setSession(input.db, input.phone, 'await_fee_id');
-        await sendReply(input, 'Please send the student’s admission number or registration number to check the fee balance.');
+        await sendReply(input, 'Please send the student admission number or registration number to check the fee balance and payment information.');
     } else if (selection === 'fee_statement') {
         await setSession(input.db, input.phone, 'await_statement_id');
-        await sendReply(input, 'Please send the student’s admission number or registration number for the fee statement.');
+        await sendReply(input, 'Please send the student admission number or registration number for the fee statement.');
     } else if (selection === 'results') {
         await setSession(input.db, input.phone, 'await_results_id');
-        await sendReply(input, 'Please send the student’s admission number or registration number. A school staff member will review the result request and reply here.');
+        await sendReply(input, 'Please send the student admission number or registration number to view published academic results.');
+    } else if (selection === 'attendance') {
+        await setSession(input.db, input.phone, 'await_attendance_id');
+        await sendReply(input, 'Please send the student admission number or registration number to view attendance information.');
+    } else if (selection === 'transport') {
+        await setSession(input.db, input.phone, 'await_transport_id');
+        await sendReply(input, 'Please send the student admission number or registration number so I can find the correct bus tracking information.');
+    } else if (selection === 'announcements') {
+        await sendAnnouncementsReply(input);
+    } else if (selection === 'calendar') {
+        await sendCalendarReply(input);
+    } else if (selection === 'administration') {
+        await sendAdministrationReply(input);
     } else if (selection === 'admission') {
         await setSession(input.db, input.phone, 'admission_name', { draft: {} });
-        await sendReply(input, 'I can start an admission request. The school will review it before the student is activated or assigned a class. What is the student’s full name?');
+        await sendReply(input, 'I can start an admission request. The school will review it before the student is activated or assigned a class. What is the student full name?');
     } else if (selection === 'staff') {
         await setSession(input.db, input.phone, 'handoff', { handoffReason: 'staff_requested', handoffAt: new Date() });
         await sendReply(input, 'Your message is in the school WhatsApp inbox. A staff member will reply here. Type MENU if you need another service.');
     } else if (!current || state === 'menu') {
-        await setSession(input.db, input.phone, 'menu');
-        await sendReply(input, MENU);
+        await sendMenu(input);
     } else {
-        await setSession(input.db, input.phone, 'menu');
-        await sendReply(input, `I did not understand that selection.\n\n${MENU}`);
+        await sendMenu(input);
     }
 }
 
