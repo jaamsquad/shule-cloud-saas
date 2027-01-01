@@ -384,6 +384,16 @@ export const parseStkCallback = (stk: any) => {
 
 /** Turn a Daraja STK ResultCode/Desc into a clear, actionable message. */
 export const stkResultMessage = (code: number | string, desc?: string): string => {
+    const detail = String(desc || '').trim();
+    if (/merchant does not exist/i.test(detail)) {
+        return 'Safaricom could not find this school’s M-PESA merchant. In M-PESA settings, use the exact Business Shortcode approved for Go-Live in this Daraja environment. For a Till, Business Shortcode must be its Go-Live store/head-office number and Party B must be the Till number. Confirm the account’s environment, Consumer Key/Secret, Passkey, and transaction type all belong together.';
+    }
+    if (/wrong credentials|passkey|password.*mismatch/i.test(detail)) {
+        return 'Safaricom rejected the M-PESA credentials. Check that this account’s Passkey, Business Shortcode, Consumer Key/Secret, and Sandbox/Production environment belong to the same Daraja app.';
+    }
+    if (/still under processing|being processed|transaction is still processing/i.test(detail)) {
+        return 'Safaricom is still processing this payment. Wait for the result before starting another prompt.';
+    }
     switch (Number(code)) {
         case 0: return 'Payment successful.';
         case 1: return 'Payment failed: insufficient M-PESA balance.';

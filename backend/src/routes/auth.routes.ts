@@ -1774,6 +1774,7 @@ const initiateStk = async (req: Request, db: Db, sid: string, purpose: 'fees' | 
     if (!phone || !amount || Number(amount) <= 0) throw new Error('Phone number and a valid amount are required');
     const account = accountId ? await getMpesaAccount(db, String(accountId)) : await getDefaultMpesaAccount(db);
     if (!account) throw new Error('M-PESA payment is not set up for your school yet.');
+    if (account.enabled === false) throw new Error('This school M-PESA account is disabled. Ask the school administrator to enable a configured account.');
     const cfg = toMpesaConfig(account);
     if (!isMpesaConfigured(cfg)) throw new Error('M-PESA payment is not set up for your school yet.');
     if (!cfg.callbackBase) throw new Error('M-PESA callback URL is not configured. Contact the school administrator.');

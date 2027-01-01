@@ -47,7 +47,7 @@ router.post('/integrations/mpesa/accounts/:id/test', async (req, res) => {
         const acc = await getAccount(tdb(req), req.params.id);
         if (!acc) return res.status(404).json({ message: 'M-PESA account not found.' });
         await getAccessToken(toConfig(acc));
-        res.json({ ok: true, message: 'Connected to Daraja successfully.' });
+        res.json({ ok: true, message: 'Daraja app authentication passed. This test does not verify that the shortcode is Go-Live enabled for STK Push.' });
     } catch (e: any) { res.status(400).json({ ok: false, message: e.message }); }
 });
 
