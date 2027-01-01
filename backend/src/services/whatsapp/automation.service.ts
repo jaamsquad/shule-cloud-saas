@@ -4,7 +4,7 @@ import { getCommSettings, sendWhatsApp } from '../communications.service';
 import { normalizeWhatsAppPhone } from './inbox.service';
 import { getMetaDb } from '../../lib/mongodb';
 import { resolveWhatsAppMenuSelection } from './menu-selection';
-import { initiateStkTopup, getDefaultAccount, toConfig } from '../mpesaAccounts.service';
+import { initiateStkTopup, getPromptAccount, toConfig } from '../mpesaAccounts.service';
 import { isMpesaConfigured, normalizeMsisdn } from '../mpesa.service';
 
 type InboundWhatsAppAutomation = {
@@ -489,7 +489,7 @@ async function startWhatsAppFeePayment(input: InboundWhatsAppAutomation): Promis
         await sendReply(input, 'Your school has not enabled M-PESA fee payments in WhatsApp yet. You can still use the school payment details on your invoice or contact administration.');
         return;
     }
-    const account = await getDefaultAccount(input.db);
+    const account = await getPromptAccount(input.db, 'whatsapp');
     if (!account || account.enabled === false || !isMpesaConfigured(toConfig(account))) {
         await setSession(input.db, input.phone, 'menu');
         await sendReply(input, 'WhatsApp M-PESA payments are enabled, but the school does not have a ready M-PESA account. Please contact school administration.');
@@ -649,7 +649,7 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
             initiated = await initiateStkTopup(input.db, {
                 tenantDbName: input.db.databaseName, studentId: String(student._id), studentName: studentNameOf(student),
                 registrationNo: studentAdmissionNumber(student), phone, amount, purpose: 'fees',
-                accountRef: studentAdmissionNumber(student),
+                accountRef: studentAdmissionNumber(student), channel: 'whatsapp',
                 whatsapp: {
                     chatPhone: input.phone, schoolId: input.schoolId, provider: input.accountProvider,
                     accountId: input.accountId, chatJid: input.chatJid, chatJidAlt: input.chatJidAlt,
@@ -657,7 +657,8 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
             });
         } catch (error: any) {
             await setSession(input.db, input.phone, 'await_fee_payment_phone');
-            await sendReply(input, `I could not start the M-PESA prompt: ${clean(error?.message || 'Please try again later.', 220)}. You can resend the number or type MENU.`);
+            console.error('[WhatsApp automation] M-PESA prompt could not start', { schoolId: input.schoolId, reason: clean(error?.message || error, 240) });
+            await sendReply(input, 'I could not start the M-PESA prompt. Please try again later or contact the school. You can resend the number or type MENU.');
             return;
         }
         await setSession(input.db, input.phone, 'await_payment_confirmation', { checkoutRequestId: initiated.checkoutRequestId, paymentAmount: amount, paymentPhone: phone });
@@ -812,7 +813,7 @@ export async function notifyWhatsAppPaymentResult(
     const amount = money(Number(txn.amount) || 0);
     const message = result.status === 'completed'
         ? `✅ M-PESA payment confirmed.\nStudent: ${studentName}\nAmount received: ${amount}${result.receipt ? `\nReceipt: ${clean(result.receipt, 40)}` : ''}\n\nReply MENU if you need another service.`
-        : `M-PESA did not confirm the payment for ${studentName} (${amount}). ${clean(result.message || 'The request was not completed.', 220)}\n\nNo successful payment was recorded. Reply PAY FEES to try again, or MENU for other services.`;
+        : `M-PESA payment was not completed for ${studentName} (${amount}). If you already paid, contact the school before trying again. Reply MENU for other services.`;
     const input: InboundWhatsAppAutomation = {
         db,
         schoolId: String(txn.whatsappSchoolId || ''),

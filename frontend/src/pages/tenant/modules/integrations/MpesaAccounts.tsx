@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
@@ -17,11 +17,24 @@ export default function MpesaAccounts() {
     const navigate = useNavigate();
     const qc = useQueryClient();
     const [editing, setEditing] = useState<string | "new" | null>(null);
+    const [promptRouting, setPromptRouting] = useState({ parentPortalAccountId: "", studentPortalAccountId: "", whatsappAccountId: "" });
 
     const { data: accounts = [], isLoading } = useQuery<any[]>({
         queryKey: ["mpesa_accounts"],
         queryFn: async () => (await api.get("/integrations/mpesa/accounts")).data || [],
     });
+
+    const { data: savedRouting } = useQuery<any>({
+        queryKey: ["mpesa_prompt_routing"],
+        queryFn: async () => (await api.get("/integrations/mpesa/prompt-routing")).data || {},
+    });
+    useEffect(() => {
+        if (savedRouting) setPromptRouting({
+            parentPortalAccountId: savedRouting.parentPortalAccountId || "",
+            studentPortalAccountId: savedRouting.studentPortalAccountId || "",
+            whatsappAccountId: savedRouting.whatsappAccountId || "",
+        });
+    }, [savedRouting]);
 
     const refresh = () => qc.invalidateQueries({ queryKey: ["mpesa_accounts"] });
 
@@ -39,6 +52,14 @@ export default function MpesaAccounts() {
         mutationFn: async (id: string) => (await api.delete(`/integrations/mpesa/accounts/${id}`)).data,
         onSuccess: () => { toast.success("M-PESA account removed"); refresh(); },
         onError: (e: any) => toast.error(e.response?.data?.message || "Failed"),
+    });
+    const savePromptRouting = useMutation({
+        mutationFn: async () => (await api.put("/integrations/mpesa/prompt-routing", promptRouting)).data,
+        onSuccess: () => {
+            toast.success("Payment prompt accounts saved");
+            qc.invalidateQueries({ queryKey: ["mpesa_prompt_routing"] });
+        },
+        onError: (e: any) => toast.error(e.response?.data?.message || "Could not save prompt accounts"),
     });
 
     return (
@@ -63,7 +84,38 @@ export default function MpesaAccounts() {
                     </div>
                     <div>
                         <h1 className="text-xl sm:text-2xl font-black text-gray-900">M-PESA Accounts</h1>
-                        <p className="text-sm text-gray-500 font-medium mt-1">Register one or more Safaricom Daraja Paybill/Till accounts — e.g. a Paybill for tuition and a Till for transport. The one marked Default is used wherever a payment doesn't ask which account to use.</p>
+                        <p className="text-sm text-gray-500 font-medium mt-1">Register each school Safaricom Daraja Paybill/Till account, then choose the account used by parent portal, student portal, and WhatsApp prompts below.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div className="max-w-4xl mx-auto w-full px-4 sm:px-8 mb-5">
+                <div className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm">
+                    <div className="mb-4">
+                        <h2 className="text-sm font-black text-gray-800">Payment prompt accounts</h2>
+                        <p className="mt-1 text-xs text-gray-500">Choose which enabled M-PESA account sends each prompt. Leave a channel on Default to use the account marked Default above.</p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {([
+                            ["parentPortalAccountId", "Parent portal"],
+                            ["studentPortalAccountId", "Student portal"],
+                            ["whatsappAccountId", "WhatsApp"],
+                        ] as const).map(([field, label]) => (
+                            <label key={field} className="block">
+                                <span className="mb-1 block text-[10px] font-black uppercase tracking-wide text-gray-500">{label}</span>
+                                <select value={promptRouting[field]} onChange={e => setPromptRouting(current => ({ ...current, [field]: e.target.value }))} className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 focus:border-emerald-500 focus:outline-none">
+                                    <option value="">Default M-PESA account</option>
+                                    {accounts.map((account: any) => <option key={account._id} value={account._id} disabled={!account.enabled || !account.configured}>
+                                        {account.name} — {account.env} — {account.txType === "CustomerBuyGoodsOnline" ? `Till ${account.tillNumber || account.shortcode}` : `Paybill ${account.shortcode}`}{!account.enabled ? " (disabled)" : !account.configured ? " (incomplete)" : ""}
+                                    </option>)}
+                                </select>
+                            </label>
+                        ))}
+                    </div>
+                    <div className="mt-4 flex justify-end">
+                        <button onClick={() => savePromptRouting.mutate()} disabled={savePromptRouting.isPending || accounts.length === 0} className="inline-flex h-9 items-center gap-2 rounded-xl bg-[#00A651] px-4 text-xs font-black text-white disabled:opacity-50">
+                            {savePromptRouting.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />} Save prompt accounts
+                        </button>
                     </div>
                 </div>
             </div>

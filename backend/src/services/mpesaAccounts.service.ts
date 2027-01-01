@@ -73,6 +73,20 @@ export async function getDefaultAccount(db: Db): Promise<MpesaAccount | null> {
     return all.find(a => a.isDefault && a.enabled !== false) || all.find(a => a.enabled !== false) || all[0];
 }
 
+export type MpesaPromptChannel = 'parentPortal' | 'studentPortal' | 'whatsapp';
+
+/** Resolve the tenant admin's account choice for one customer-facing prompt channel. */
+export async function getPromptAccount(db: Db, channel: MpesaPromptChannel): Promise<MpesaAccount | null> {
+    const routing = await db.collection<any>('mpesa_prompt_routing').findOne({ _id: 'channels' }).catch(() => null);
+    const configuredId = String(routing?.[`${channel}AccountId`] || '').trim();
+    if (configuredId) {
+        const selected = await getAccount(db, configuredId);
+        return selected && selected.enabled !== false && isMpesaConfigured(toConfig(selected)) ? selected : null;
+    }
+    const fallback = await getDefaultAccount(db);
+    return fallback && fallback.enabled !== false ? fallback : null;
+}
+
 export async function createAccount(db: Db, body: any): Promise<MpesaAccount> {
     const now = new Date();
     const existing = await listAccounts(db);
@@ -111,6 +125,17 @@ export async function deleteAccount(db: Db, id: string): Promise<void> {
     const oid = new ObjectId(id);
     const acc = await getAccount(db, id);
     await db.collection(COLLECTION).deleteOne({ _id: oid });
+    if (acc) {
+        const routing = await db.collection<any>('mpesa_prompt_routing').findOne({ _id: 'channels' }).catch(() => null);
+        if (routing) {
+            const unset: any = {};
+            for (const channel of ['parentPortal', 'studentPortal', 'whatsapp']) {
+                const field = `${channel}AccountId`;
+                if (String(routing[field] || '') === String(acc._id)) unset[field] = '';
+            }
+            if (Object.keys(unset).length) await db.collection<any>('mpesa_prompt_routing').updateOne({ _id: 'channels' }, { $set: unset });
+        }
+    }
     // Promote another enabled account to default so the school always has one
     // while any accounts remain — nothing silently becomes unreachable.
     if (acc?.isDefault) {
@@ -154,8 +179,10 @@ export function accountCodes(a: MpesaAccount): string[] {
 // mpesa.routes.ts) now carries accountId so a later status poll queries the SAME
 // account's Daraja app that the push was sent from.
 
-export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; studentId: string; phone: string; amount: number; purpose?: 'wallet' | 'fees'; accountRef?: string; studentName?: string; registrationNo?: string; invoiceId?: string; accountId?: string; whatsapp?: { chatPhone: string; schoolId: string; provider?: string | null; accountId?: string | null; chatJid?: string | null; chatJidAlt?: string | null } }) {
-    const account = opts.accountId ? await getAccount(db, opts.accountId) : await getDefaultAccount(db);
+export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; studentId: string; phone: string; amount: number; purpose?: 'wallet' | 'fees'; accountRef?: string; studentName?: string; registrationNo?: string; invoiceId?: string; accountId?: string; channel?: MpesaPromptChannel; whatsapp?: { chatPhone: string; schoolId: string; provider?: string | null; accountId?: string | null; chatJid?: string | null; chatJidAlt?: string | null } }) {
+    const account = opts.channel
+        ? await getPromptAccount(db, opts.channel)
+        : opts.accountId ? await getAccount(db, opts.accountId) : await getDefaultAccount(db);
     if (!account) throw new Error('M-PESA is not configured for this school.');
     if (account.enabled === false) throw new Error('There is no enabled M-PESA account for this school.');
     const cfg = toConfig(account);

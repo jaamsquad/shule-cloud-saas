@@ -5,7 +5,7 @@ import { Db, ObjectId } from 'mongodb';
 import jwt from 'jsonwebtoken';
 import { ensureWallet, creditWallet, debitWallet, getTransactions, setWalletStatus, setWalletLimits, getWalletSettings } from '../services/wallet.service';
 import { resolveMpesaConfig, stkPush, stkQuery, isMpesaConfigured, applyMpesaPayment, platformCallbackBaseV1 } from '../services/mpesa.service';
-import { checkStkAndComplete, getAccount as getMpesaAccount, getDefaultAccount as getDefaultMpesaAccount, toConfig as toMpesaConfig } from '../services/mpesaAccounts.service';
+import { checkStkAndComplete, getPromptAccount, toConfig as toMpesaConfig } from '../services/mpesaAccounts.service';
 import { resolveStaffPermissions, permsToModules, resolveStaffCrud } from '../lib/permissions';
 import { buildStudentExamRouter } from '../modules/onlineExam/onlineExam.student.routes';
 import { currentTerm as cbcCurrentTerm } from '../modules/cbc/cbcTerm';
@@ -1769,12 +1769,11 @@ router.get('/student-portal/fee-structure', authed(async (req, res, db, decoded)
 }));
 
 // ─── Shared M-PESA STK helpers (student & parent) ─────────────────────────────
-const initiateStk = async (req: Request, db: Db, sid: string, purpose: 'fees' | 'wallet' = 'fees') => {
-    const { phone, amount, invoiceId, accountId } = req.body || {};
+const initiateStk = async (req: Request, db: Db, sid: string, purpose: 'fees' | 'wallet' = 'fees', channel: 'parentPortal' | 'studentPortal' = 'studentPortal') => {
+    const { phone, amount, invoiceId } = req.body || {};
     if (!phone || !amount || Number(amount) <= 0) throw new Error('Phone number and a valid amount are required');
-    const account = accountId ? await getMpesaAccount(db, String(accountId)) : await getDefaultMpesaAccount(db);
+    const account = await getPromptAccount(db, channel);
     if (!account) throw new Error('M-PESA payment is not set up for your school yet.');
-    if (account.enabled === false) throw new Error('This school M-PESA account is disabled. Ask the school administrator to enable a configured account.');
     const cfg = toMpesaConfig(account);
     if (!isMpesaConfigured(cfg)) throw new Error('M-PESA payment is not set up for your school yet.');
     if (!cfg.callbackBase) throw new Error('M-PESA callback URL is not configured. Contact the school administrator.');
@@ -2799,7 +2798,7 @@ router.get('/parent-portal/fees', authed(async (req, res, db, decoded) => {
 }));
 
 router.post('/parent-portal/pay-mpesa', authed(async (req, res, db, decoded) => {
-    res.json(await initiateStk(req, db, parentStudentId(req, decoded)));
+    res.json(await initiateStk(req, db, parentStudentId(req, decoded), 'fees', 'parentPortal'));
 }));
 
 router.get('/parent-portal/mpesa-status', authed(async (req, res, db) => {
@@ -2816,7 +2815,7 @@ router.get('/parent-portal/wallet', authed(async (req, res, db, decoded) => {
 
 router.post('/parent-portal/wallet/topup', authed(async (req, res, db, decoded) => {
     if (!(await getWalletSettings(db)).enabled) return res.status(400).json({ message: 'Wallet top-ups are currently disabled by the school administrator.' });
-    res.json(await initiateStk(req, db, parentStudentId(req, decoded), 'wallet'));
+    res.json(await initiateStk(req, db, parentStudentId(req, decoded), 'wallet', 'parentPortal'));
 }));
 
 router.post('/parent-portal/wallet/status', authed(async (req, res, db, decoded) => {

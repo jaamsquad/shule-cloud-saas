@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getMetaDb } from '../lib/mongodb';
-import { getAccessToken, registerC2BUrls, registerPullUrl, platformCallbackBaseV1, callbackUrlProblems } from '../services/mpesa.service';
+import { getAccessToken, registerC2BUrls, registerPullUrl, platformCallbackBaseV1, callbackUrlProblems, isMpesaConfigured } from '../services/mpesa.service';
 import {
     listAccounts, getAccount, createAccount, updateAccount, deleteAccount, setDefaultAccount,
     maskAccount, toConfig,
@@ -13,6 +13,48 @@ const tdb = (req: any) => req.tenantDb || getMetaDb();
 router.get('/integrations/mpesa/accounts', async (req, res) => {
     try { res.json((await listAccounts(tdb(req))).map(maskAccount)); }
     catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+const promptChannels = ['parentPortal', 'studentPortal', 'whatsapp'] as const;
+const promptRoutingShape = (doc: any) => ({
+    parentPortalAccountId: doc?.parentPortalAccountId || '',
+    studentPortalAccountId: doc?.studentPortalAccountId || '',
+    whatsappAccountId: doc?.whatsappAccountId || '',
+});
+
+router.get('/integrations/mpesa/prompt-routing', async (req, res) => {
+    try {
+        if (!req.tenantDb) return res.status(403).json({ message: 'School account required.' });
+        const routing = await tdb(req).collection('mpesa_prompt_routing').findOne({ _id: 'channels' });
+        res.json(promptRoutingShape(routing));
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+});
+
+router.put('/integrations/mpesa/prompt-routing', async (req, res) => {
+    try {
+        const role = String(req.tenantContext?.user?.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+        if (!req.tenantDb || !['school admin', 'super admin', 'admin'].includes(role)) {
+            return res.status(403).json({ message: 'Only a school administrator can configure M-PESA prompt accounts.' });
+        }
+        const db = tdb(req);
+        const previous = await db.collection('mpesa_prompt_routing').findOne({ _id: 'channels' });
+        const next: any = {};
+        for (const channel of promptChannels) {
+            const field = `${channel}AccountId`;
+            const supplied = req.body?.[field];
+            const id = supplied === undefined ? String(previous?.[field] || '') : String(supplied || '').trim();
+            if (!id) { next[field] = ''; continue; }
+            const account = await getAccount(db, id);
+            if (!account || account.enabled === false || !isMpesaConfigured(toConfig(account))) {
+                return res.status(400).json({ message: 'Choose an enabled, configured M-PESA account for each selected channel.' });
+            }
+            next[field] = String(account._id);
+        }
+        await db.collection('mpesa_prompt_routing').updateOne(
+            { _id: 'channels' }, { $set: { ...next, updatedAt: new Date() } }, { upsert: true },
+        );
+        res.json(promptRoutingShape(next));
+    } catch (e: any) { res.status(400).json({ message: e.message || 'Could not save M-PESA prompt accounts.' }); }
 });
 
 router.post('/integrations/mpesa/accounts', async (req, res) => {

@@ -82,7 +82,7 @@ export default function FeesPay({ api, base, title = "Pay Fees", student }: Prop
                 const r = await api.get(`${base}/mpesa-status?checkoutRequestId=${encodeURIComponent(cid)}`);
                 const st = r.data?.status;
                 if (st === "completed") { setReceipt(r.data?.receipt || null); setStage("success"); qc.invalidateQueries({ queryKey: ["fees_summary", base] }); return; }
-                if (st === "failed") { setStage("failed"); setMessage(r.data?.message || "Payment was cancelled or failed."); return; }
+                if (st === "failed") { setStage("failed"); setMessage("Payment was not completed. If you already paid, contact the school before trying again."); return; }
                 // Fallback: if the callback already applied the payment, the balance
                 // drops even before the query says "completed". Detect that as success.
                 try {
@@ -108,7 +108,7 @@ export default function FeesPay({ api, base, title = "Pay Fees", student }: Prop
             poll(r.data.checkoutRequestId, 0);
         } catch (e: any) {
             setStage("failed");
-            setMessage(e.response?.data?.message || "Could not start the M-PESA payment.");
+            setMessage("Could not start the M-PESA prompt. Please try again later or contact the school.");
         }
     };
 
