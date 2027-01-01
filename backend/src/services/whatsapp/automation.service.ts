@@ -551,9 +551,10 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
         return;
     }
 
-    const awaitingStudentId = ['await_fee_id', 'await_statement_id', 'await_results_id', 'await_attendance_id', 'await_transport_id', 'await_fee_payment_id', 'await_fee_payment_amount', 'await_fee_payment_phone'].includes(state);
+    const awaitingStudentId = ['await_fee_id', 'await_statement_id', 'await_results_id', 'await_attendance_id', 'await_transport_id', 'await_fee_payment_id'].includes(state);
+    const awaitingPaymentInput = ['await_fee_payment_amount', 'await_fee_payment_phone'].includes(state);
     const sessionUpdatedAt = current?.updatedAt ? new Date(current.updatedAt).getTime() : 0;
-    if (awaitingStudentId && sessionUpdatedAt > 0 && Date.now() - sessionUpdatedAt > 30 * 60_000) {
+    if ((awaitingStudentId || awaitingPaymentInput) && sessionUpdatedAt > 0 && Date.now() - sessionUpdatedAt > 30 * 60_000) {
         await sendMenu(input);
         return;
     }
