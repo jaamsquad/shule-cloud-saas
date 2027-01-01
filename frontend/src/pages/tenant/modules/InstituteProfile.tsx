@@ -3,7 +3,15 @@ import { Home, Save, Loader2, Camera, ImageIcon, Mail, Phone, MapPin, Globe, Che
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { prepareTransparentImage } from "@/lib/imageClean";
 import api from "@/lib/api";
+import MapPicker from "@/components/MapPicker";
 import { toast } from "sonner";
+
+const profileCoordinate = (profile: any, currentKey: "schoolLat" | "schoolLng", legacyKey: "lat" | "lng") => {
+    const raw = profile?.[currentKey] !== undefined ? profile[currentKey] : profile?.[legacyKey];
+    if (raw == null || raw === "") return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+};
 
 export default function InstituteProfile() {
     const queryClient = useQueryClient();
@@ -24,6 +32,8 @@ export default function InstituteProfile() {
         phone: "",
         website: "",
         address: "",
+        schoolLat: null as number | null,
+        schoolLng: null as number | null,
         country: "Kenya",
         logo: "",
         email: "",
@@ -39,6 +49,8 @@ export default function InstituteProfile() {
         phone: p.phone || "",
         website: p.website || "",
         address: p.address || "",
+        schoolLat: profileCoordinate(p, "schoolLat", "lat"),
+        schoolLng: profileCoordinate(p, "schoolLng", "lng"),
         country: p.country || "Kenya",
         logo: p.logo || "",
         email: p.email || "",
@@ -304,6 +316,31 @@ export default function InstituteProfile() {
                         />
                     </div>
 
+                    {/* School pin used as the live bus route's origin and return point. */}
+                    <div className="mt-10 border-t border-slate-100 pt-8">
+                        <div className="mb-4">
+                            <h3 className="flex items-center gap-2 text-base font-semibold text-slate-800"><MapPin className="h-4 w-4 text-[#5C67F2]" /> School location for bus tracking</h3>
+                            <p className="mt-1 text-sm text-slate-500">Pin the school entrance. Live routes use this point as the trip origin and show each bus's distance and progress from school.</p>
+                        </div>
+                        {editing ? (
+                            <MapPicker
+                                lat={formData.schoolLat}
+                                lng={formData.schoolLng}
+                                onChange={(schoolLat, schoolLng) => setFormData((current) => ({ ...current, schoolLat, schoolLng }))}
+                                label="Click the map or use your device location to place the school pin"
+                                height={300}
+                            />
+                        ) : (
+                            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                                <div className="min-w-0">
+                                    <p className="text-xs font-bold text-slate-700">{formData.schoolLat != null && formData.schoolLng != null ? "School map pin saved" : "School map pin not set"}</p>
+                                    <p className="mt-1 font-mono text-[11px] text-slate-500">{formData.schoolLat != null && formData.schoolLng != null ? `${formData.schoolLat.toFixed(5)}, ${formData.schoolLng.toFixed(5)}` : "Select Edit to add the school location"}</p>
+                                </div>
+                                {formData.schoolLat != null && formData.schoolLng != null && <a href={`https://www.google.com/maps?q=${formData.schoolLat},${formData.schoolLng}`} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-bold text-[#5C67F2]">View map</a>}
+                            </div>
+                        )}
+                    </div>
+
                     {/* Signature & stamp — printed on admission letters, certificates and report cards */}
                     <div className="mt-10 pt-8 border-t border-slate-100">
                         <h3 className="text-base font-semibold text-slate-800">Signature &amp; school stamp</h3>
@@ -379,6 +416,7 @@ export default function InstituteProfile() {
                                     <InfoItem icon={Mail} label="Email" value={formData.email} />
                                     <InfoItem icon={Globe} label="Website" value={formData.website} />
                                     <InfoItem icon={MapPin} label="Address" value={formData.address} />
+                                    <InfoItem icon={MapPin} label="School map pin" value={formData.schoolLat != null && formData.schoolLng != null ? `${formData.schoolLat.toFixed(5)}, ${formData.schoolLng.toFixed(5)}` : "Not set"} />
                                     <InfoItem icon={Globe} label="Country" value={formData.country} />
                                     <InfoItem icon={Globe} label="School Type" value={{ Boarding: "Boarding School", Day: "Day School", Mixed: "Mixed (Boarding & Day)" }[formData.schoolType] || formData.schoolType} />
                                     <InfoItem icon={Globe} label="Gender" value={{ Mixed: "Mixed (Boys & Girls)", Boys: "Boys Only", Girls: "Girls Only" }[formData.genderComposition] || formData.genderComposition} />

@@ -537,7 +537,8 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
         const staffFilters: any[] = [];
         if (objectDriverIds.length) staffFilters.push({ _id: { $in: objectDriverIds } });
         if (driverNames.length) staffFilters.push({ employeeName: { $in: driverNames } }, { name: { $in: driverNames } });
-        const [positions, staff, studentCounts, activeTrips] = await Promise.all([
+        const tenantObjectId = oid((req as any).tenantContext?.tenantId);
+        const [positions, staff, studentCounts, activeTrips, schoolProfile] = await Promise.all([
             database.collection('bus_positions').find({}, { projection: {
                 busId: 1, lat: 1, lng: 1, speed: 1, heading: 1, accuracy: 1, battery: 1, tripId: 1, updatedAt: 1, at: 1, source: 1,
             } }).toArray().catch(() => []),
@@ -550,6 +551,9 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
             ]).toArray().catch(() => []),
             database.collection('driver_trips').find({ state: { $in: ['started', 'paused'] } })
                 .sort({ createdAt: -1 }).limit(100).toArray().catch(() => []),
+            tenantObjectId ? getMetaDb().collection('Tenant').findOne({ _id: tenantObjectId }, { projection: {
+                name: 1, instituteName: 1, address: 1, schoolLat: 1, schoolLng: 1, lat: 1, lng: 1,
+            } }).catch(() => null) : Promise.resolve(null),
         ]);
         const now = Date.now();
         const nrm = (v: any) => String(v || '').toLowerCase().trim();
@@ -592,7 +596,10 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 driverPhoto: driver ? (driver.photo || driver.avatar || driver.staffPhoto || null) : null,
                 coDriver: z.coDriver || '',
                 studentCount: studentsByZone[nrm(z.name)] || 0,
-                stops: stops.map((s: any) => ({ name: s.name || '', fee: s.fee ?? null })),
+                stops: stops.map((s: any) => ({
+                    name: s.name || '', fee: s.fee ?? null, lat: s.lat ?? null, lng: s.lng ?? null,
+                    address: s.address || '', studentCount: Number(s.studentCount || 0), status: s.status || 'pending',
+                })),
                 online,
                 lastSeen: pos?.at ? new Date(pos.at).toISOString() : (updatedAt ? new Date(updatedAt).toISOString() : null),
                 lat: pos?.lat ?? null,
@@ -623,7 +630,17 @@ router.get('/transport/live/buses', async (req: Request, res: Response) => {
                 });
             }
         });
-        res.json({ buses: rows, onlineWindowMs: ONLINE_WINDOW_MS, serverTime: new Date().toISOString() });
+        res.json({
+            buses: rows,
+            schoolLocation: schoolProfile ? {
+                name: schoolProfile.name || schoolProfile.instituteName || 'School',
+                address: schoolProfile.address || '',
+                lat: schoolProfile.schoolLat ?? schoolProfile.lat ?? null,
+                lng: schoolProfile.schoolLng ?? schoolProfile.lng ?? null,
+            } : null,
+            onlineWindowMs: ONLINE_WINDOW_MS,
+            serverTime: new Date().toISOString(),
+        });
     } catch (e: any) {
         res.status(500).json({ message: e.message });
     }

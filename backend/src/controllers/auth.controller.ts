@@ -119,11 +119,39 @@ export const updateTenantProfile = async (req: Request, res: Response) => {
         delete data._id;
         delete data.subdomain;
         delete data.shulecloudId;   // assigned by the platform, never by the school
+
+        // School coordinates are saved as a pair so a half-complete map pin can
+        // never be returned to the live tracking map.
+        if (data.schoolLat !== undefined || data.schoolLng !== undefined) {
+            const clearLocation = (data.schoolLat == null || data.schoolLat === '')
+                && (data.schoolLng == null || data.schoolLng === '');
+            if (clearLocation) {
+                data.schoolLat = null;
+                data.schoolLng = null;
+            } else {
+                const lat = Number(data.schoolLat);
+                const lng = Number(data.schoolLng);
+                if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+                    return res.status(400).json({ message: 'Choose a valid school location on the map.' });
+                }
+                data.schoolLat = lat;
+                data.schoolLng = lng;
+            }
+        }
         const result = await getMetaDb().collection('Tenant').updateOne(
             { _id: new ObjectId(tenantId) },
             { $set: data }
         );
         if (result.matchedCount === 0) return res.status(404).json({ message: 'Tenant not found' });
+        // The driver app still reads its school start pin from this tenant-local
+        // profile collection, so keep that value in sync with Institute Profile.
+        if ((data.schoolLat !== undefined || data.schoolLng !== undefined) && (req as any).tenantDb) {
+            await (req as any).tenantDb.collection('school_profile').updateOne(
+                {},
+                { $set: { lat: data.schoolLat, lng: data.schoolLng, updatedAt: new Date() } },
+                { upsert: true },
+            );
+        }
         if (data.schoolType !== undefined) { const { forgetDisabledApps } = await import('../lib/permissions'); forgetDisabledApps(tenantId); }
         if (data.genderComposition !== undefined) { const { forgetGenderComposition } = await import('../lib/genderPolicy'); forgetGenderComposition(tenantId); }
         res.json({ message: 'Profile updated successfully' });

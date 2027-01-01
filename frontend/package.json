@@ -58,6 +58,7 @@
     "jspdf": "^4.2.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.462.0",
+    "maplibre-gl": "^6.23.1",
     "next-themes": "^0.3.0",
     "pdfjs-dist": "^4.6.82",
     "qrcode": "^1.5.4",
