@@ -4,6 +4,8 @@ import { getCommSettings, sendWhatsApp } from '../communications.service';
 import { normalizeWhatsAppPhone } from './inbox.service';
 import { getMetaDb } from '../../lib/mongodb';
 import { resolveWhatsAppMenuSelection } from './menu-selection';
+import { initiateStkTopup, getDefaultAccount, toConfig } from '../mpesaAccounts.service';
+import { isMpesaConfigured, normalizeMsisdn } from '../mpesa.service';
 
 type InboundWhatsAppAutomation = {
     db: Db;
@@ -32,6 +34,7 @@ const MENU_BODY = [
     '5. School Announcements',
     '6. School Calendar',
     '7. Contact School Administration',
+    '8. Pay School Fees with M-PESA',
 ].join('\n');
 const MENU = [MENU_BODY, '', 'Reply with a number to choose. You can still send ADMISSION or STAFF.', 'Reply MENU any time, or STOP to pause automated replies.'].join('\n');
 
@@ -50,6 +53,7 @@ const INTERACTIVE_MENU = {
             { id: 'announcements', title: 'School Announcements' },
             { id: 'calendar', title: 'School Calendar' },
             { id: 'administration', title: 'School Admin Contact', description: 'Contact School Administration' },
+            { id: 'pay_fees', title: 'Pay fees by M-PESA', description: 'Request a payment prompt' },
         ],
     }],
 };
@@ -189,6 +193,7 @@ async function sendFeeReply(input: InboundWhatsAppAutomation, student: any, want
         return;
     }
     const fees = await getFeeData(input.db, student);
+    const commSettings = await getCommSettings(input.db);
     const paymentAccounts = await input.db.collection<any>('fee_accounts').find({}).limit(5).toArray().catch(() => []);
     const label = `${studentNameOf(student)}${student.registrationNo || student.regNo || student.admNo || student.admissionNo ? ` (${student.registrationNo || student.regNo || student.admNo || student.admissionNo})` : ''}`;
     const paymentLines = (paymentAccounts as any[]).filter(account => account && account.enabled !== false && account.isActive !== false)
@@ -210,6 +215,7 @@ async function sendFeeReply(input: InboundWhatsAppAutomation, student: any, want
             'Payment information:',
             ...(paymentLines.length ? paymentLines : ['Use the payment instructions on the student invoice or contact school administration.']),
             'Please include the student admission number as the payment reference.',
+            ...(commSettings.whatsappMpesaPaymentsEnabled === true ? ['Reply PAY FEES to request an M-PESA prompt.'] : []),
             'Reply STATEMENT for a detailed statement, or MENU to choose another service.',
         ];
         await setSession(input.db, input.phone, 'menu');
@@ -476,6 +482,36 @@ async function sendAdministrationReply(input: InboundWhatsAppAutomation): Promis
     await sendReply(input, lines.join('\n'));
 }
 
+async function startWhatsAppFeePayment(input: InboundWhatsAppAutomation): Promise<void> {
+    const settings = await getCommSettings(input.db);
+    if (settings.whatsappMpesaPaymentsEnabled !== true) {
+        await setSession(input.db, input.phone, 'menu');
+        await sendReply(input, 'Your school has not enabled M-PESA fee payments in WhatsApp yet. You can still use the school payment details on your invoice or contact administration.');
+        return;
+    }
+    const account = await getDefaultAccount(input.db);
+    if (!account || account.enabled === false || !isMpesaConfigured(toConfig(account))) {
+        await setSession(input.db, input.phone, 'menu');
+        await sendReply(input, 'WhatsApp M-PESA payments are enabled, but the school does not have a ready M-PESA account. Please contact school administration.');
+        return;
+    }
+    await setSession(input.db, input.phone, 'await_fee_payment_id', { draft: null, studentId: null, studentName: null, paymentAmount: null, checkoutRequestId: null });
+    await sendReply(input, 'Please send the student admission number or registration number to check the balance and start an M-PESA fee payment.');
+}
+
+function studentAdmissionNumber(student: any): string {
+    return String(student.registrationNo || student.registrationNumber || student.regNo || student.admNo || student.admissionNo || student.admissionNumber || student.studentId || '');
+}
+
+function storedStudentId(value: unknown): any[] {
+    const id = String(value || '');
+    return ObjectId.isValid(id) ? [id, new ObjectId(id)] : [id];
+}
+
+function maskPhone(phone: string): string {
+    return phone.length >= 7 ? `${phone.slice(0, 3)}••••${phone.slice(-3)}` : phone;
+}
+
 async function processIncoming(input: InboundWhatsAppAutomation, current: any, text: string) {
     const state = String(current?.state || 'menu');
 
@@ -491,7 +527,31 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
     if (state === 'paused') return;
     if (state === 'handoff' || state === 'admission_submitted') return;
 
-    const awaitingStudentId = ['await_fee_id', 'await_statement_id', 'await_results_id', 'await_attendance_id', 'await_transport_id'].includes(state);
+    if (state === 'await_menu_confirmation') {
+        if (/^(yes|y|yeah|yep|sure|please)[!.? ]*$/i.test(text)) {
+            await sendMenu(input);
+            return;
+        }
+        if (/^(no|n|no thanks|not now)[!.? ]*$/i.test(text)) {
+            await setSession(input.db, input.phone, 'menu');
+            await sendReply(input, 'No problem. Message MENU any time if you need help.');
+            return;
+        }
+        await sendReply(input, 'Would you like to see the menu? Reply YES or NO.');
+        return;
+    }
+    if (/^(ok(?:ay)?|thanks?|thank\s+you|thankyou|thx)[!.? ]*$/i.test(text)) {
+        await setSession(input.db, input.phone, 'await_menu_confirmation');
+        const thanks = /^(thanks?|thank\s+you|thankyou|thx)/i.test(text);
+        await sendReply(input, `${thanks ? 'You’re welcome!' : 'OK!'} Any other questions? Reply YES and I’ll show you the menu.`);
+        return;
+    }
+    if (state === 'await_payment_confirmation') {
+        await sendReply(input, 'I’m still waiting for M-PESA to confirm the payment. You can approve the prompt with your M-PESA PIN, or reply MENU to return to services.');
+        return;
+    }
+
+    const awaitingStudentId = ['await_fee_id', 'await_statement_id', 'await_results_id', 'await_attendance_id', 'await_transport_id', 'await_fee_payment_id', 'await_fee_payment_amount', 'await_fee_payment_phone'].includes(state);
     const sessionUpdatedAt = current?.updatedAt ? new Date(current.updatedAt).getTime() : 0;
     if (awaitingStudentId && sessionUpdatedAt > 0 && Date.now() - sessionUpdatedAt > 30 * 60_000) {
         await sendMenu(input);
@@ -511,9 +571,97 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
         }
         if (state === 'await_fee_id') return sendFeeReply(input, student, false);
         if (state === 'await_statement_id') return sendFeeReply(input, student, true);
+        if (state === 'await_fee_payment_id') {
+            const fees = await getFeeData(input.db, student);
+            if (fees.balance < 1) {
+                await setSession(input.db, input.phone, 'menu');
+                await sendReply(input, `Student: ${studentLabel(student)}\nOutstanding balance: ${money(fees.balance)}. There is no amount due for an M-PESA payment.`);
+                return;
+            }
+            const maxPayable = Math.floor(fees.balance);
+            if (maxPayable < 1) {
+                await setSession(input.db, input.phone, 'menu');
+                await sendReply(input, `Student: ${studentLabel(student)}\nOutstanding balance: ${money(fees.balance)}. The balance is below KES 1, so an M-PESA payment prompt cannot be created.`);
+                return;
+            }
+            await setSession(input.db, input.phone, 'await_fee_payment_amount', {
+                studentId: String(student._id), studentName: studentNameOf(student),
+                registrationNo: studentAdmissionNumber(student), feeBalance: fees.balance,
+            });
+            await sendReply(input, `Student: ${studentLabel(student)}\nOutstanding balance: ${money(fees.balance)}\n\nHow much would you like to pay now? Send a whole KES amount from 1 to ${maxPayable.toLocaleString('en-KE')}.`);
+            return;
+        }
         if (state === 'await_results_id') return sendPerformanceReply(input, student);
         if (state === 'await_attendance_id') return sendAttendanceReply(input, student);
         return sendTransportReply(input, student);
+    }
+
+    if (state === 'await_fee_payment_amount') {
+        const amountText = text.trim().replace(/^KES\s*/i, '').replace(/,/g, '');
+        const amount = Number(amountText);
+        const maxPayable = Math.floor(Number(current?.feeBalance) || 0);
+        if (!/^\d+(?:\.0{1,2})?$/.test(amountText) || !Number.isSafeInteger(amount) || amount < 1) {
+            await sendReply(input, `Please send a whole KES amount from 1 to ${maxPayable.toLocaleString('en-KE')}, or type MENU to cancel.`);
+            return;
+        }
+        if (amount > maxPayable) {
+            await sendReply(input, `The amount cannot be more than the current balance of ${money(Number(current?.feeBalance) || 0)}. Please send a smaller whole KES amount, or type MENU to cancel.`);
+            return;
+        }
+        await setSession(input.db, input.phone, 'await_fee_payment_phone', { paymentAmount: amount });
+        await sendReply(input, `You chose ${money(amount)}. Which Kenyan M-PESA number should receive the payment prompt? For example, 0712 345 678.`);
+        return;
+    }
+
+    if (state === 'await_fee_payment_phone') {
+        const phone = normalizeMsisdn(text);
+        if (!/^254(?:7|1)\d{8}$/.test(phone)) {
+            await sendReply(input, 'Please send a valid Kenyan mobile number, such as 0712 345 678 or 254712345678, or type MENU to cancel.');
+            return;
+        }
+        const student = await input.db.collection<any>('students').findOne({ _id: { $in: storedStudentId(current?.studentId) } });
+        if (!student || !(await senderCanSeeStudent(input.db, input.phone, student))) {
+            await setSession(input.db, input.phone, 'menu');
+            await sendReply(input, 'For privacy, this WhatsApp number is no longer linked to that student. Please contact the school office to verify the guardian details.');
+            return;
+        }
+        const amount = Number(current?.paymentAmount) || 0;
+        const fees = await getFeeData(input.db, student);
+        if (amount < 1 || amount > Math.floor(fees.balance)) {
+            await setSession(input.db, input.phone, 'await_fee_payment_amount', { feeBalance: fees.balance });
+            await sendReply(input, `The outstanding balance is now ${money(fees.balance)}. Please send a whole KES amount from 1 to ${Math.floor(fees.balance).toLocaleString('en-KE')}.`);
+            return;
+        }
+        const settings = await getCommSettings(input.db);
+        if (settings.whatsappMpesaPaymentsEnabled !== true) {
+            await setSession(input.db, input.phone, 'menu');
+            await sendReply(input, 'The school has disabled WhatsApp M-PESA payments. Please use the payment details on your invoice or contact administration.');
+            return;
+        }
+        const locked = await input.db.collection<any>('whatsapp_automation_sessions').updateOne(
+            { _id: input.phone, state: 'await_fee_payment_phone' },
+            { $set: { state: 'payment_requesting', paymentPhone: phone, updatedAt: new Date() } },
+        );
+        if (!locked.modifiedCount) return;
+        let initiated: { checkoutRequestId: string; message: string };
+        try {
+            initiated = await initiateStkTopup(input.db, {
+                tenantDbName: input.db.databaseName, studentId: String(student._id), studentName: studentNameOf(student),
+                registrationNo: studentAdmissionNumber(student), phone, amount, purpose: 'fees',
+                accountRef: studentAdmissionNumber(student),
+                whatsapp: {
+                    chatPhone: input.phone, schoolId: input.schoolId, provider: input.accountProvider,
+                    accountId: input.accountId, chatJid: input.chatJid, chatJidAlt: input.chatJidAlt,
+                },
+            });
+        } catch (error: any) {
+            await setSession(input.db, input.phone, 'await_fee_payment_phone');
+            await sendReply(input, `I could not start the M-PESA prompt: ${clean(error?.message || 'Please try again later.', 220)}. You can resend the number or type MENU.`);
+            return;
+        }
+        await setSession(input.db, input.phone, 'await_payment_confirmation', { checkoutRequestId: initiated.checkoutRequestId, paymentAmount: amount, paymentPhone: phone });
+        await sendReply(input, `M-PESA prompt sent to ${maskPhone(phone)} for ${money(amount)} for ${studentNameOf(student)}. Enter your M-PESA PIN on that phone if the details are correct. I’ll message you after Safaricom confirms the result.`);
+        return;
     }
 
     if (state === 'admission_name') {
@@ -578,7 +726,9 @@ async function processIncoming(input: InboundWhatsAppAutomation, current: any, t
     }
 
     const selection = resolveWhatsAppMenuSelection(input.selectionId || text);
-    if (selection === 'fee_balance') {
+    if (selection === 'pay_fees') {
+        await startWhatsAppFeePayment(input);
+    } else if (selection === 'fee_balance') {
         await setSession(input.db, input.phone, 'await_fee_id');
         await sendReply(input, 'Please send the student admission number or registration number to check the fee balance and payment information.');
     } else if (selection === 'fee_statement') {
@@ -632,5 +782,64 @@ export async function handleIncomingWhatsAppAutomation(input: InboundWhatsAppAut
         await input.db.collection<any>('whatsapp_automation_events').updateOne({ _id: eventId }, { $set: { status: 'done', completedAt: new Date() } });
     } catch (error: any) {
         console.error('[WhatsApp automation] inbound handling failed', { schoolId: input.schoolId, phone, message: error?.message || String(error) });
+    }
+}
+
+/** Send one WhatsApp result after Daraja confirms (or rejects) an STK request. */
+export async function notifyWhatsAppPaymentResult(
+    db: Db,
+    txn: any,
+    result: { status: 'completed' | 'failed'; receipt?: string | null; message?: string | null },
+): Promise<void> {
+    if (!txn?.whatsappSource || !txn.whatsappChatPhone || !txn?._id || !txn?.checkoutRequestId) return;
+    const meta = getMetaDb();
+    const claimAt = new Date();
+    const claim = await meta.collection<any>('mpesa_transactions').updateOne(
+        {
+            _id: txn._id,
+            whatsappStatusNotifiedAt: { $exists: false },
+            $or: [
+                { whatsappStatusNotifyClaimedAt: { $exists: false } },
+                { whatsappStatusNotifyClaimedAt: { $lt: new Date(Date.now() - 5 * 60_000) } },
+            ],
+        },
+        { $set: { whatsappStatusNotifyClaimedAt: claimAt } },
+    );
+    if (!claim.modifiedCount) return;
+
+    const studentName = clean(txn.studentName || 'Student', 100);
+    const amount = money(Number(txn.amount) || 0);
+    const message = result.status === 'completed'
+        ? `✅ M-PESA payment confirmed.\nStudent: ${studentName}\nAmount received: ${amount}${result.receipt ? `\nReceipt: ${clean(result.receipt, 40)}` : ''}\n\nReply MENU if you need another service.`
+        : `M-PESA did not confirm the payment for ${studentName} (${amount}). ${clean(result.message || 'The request was not completed.', 220)}\n\nNo successful payment was recorded. Reply PAY FEES to try again, or MENU for other services.`;
+    const input: InboundWhatsAppAutomation = {
+        db,
+        schoolId: String(txn.whatsappSchoolId || ''),
+        phone: String(txn.whatsappChatPhone),
+        text: '',
+        accountProvider: txn.whatsappProvider || undefined,
+        accountId: txn.whatsappAccountId || undefined,
+        chatJid: txn.whatsappChatJid || undefined,
+        chatJidAlt: txn.whatsappChatJidAlt || undefined,
+    };
+    try {
+        await sendReply(input, message);
+        await meta.collection<any>('mpesa_transactions').updateOne(
+            { _id: txn._id, whatsappStatusNotifyClaimedAt: claimAt },
+            { $set: { whatsappStatusNotifiedAt: new Date() }, $unset: { whatsappStatusNotifyClaimedAt: '' } },
+        );
+        await db.collection<any>('whatsapp_automation_sessions').updateOne(
+            { _id: input.phone, checkoutRequestId: txn.checkoutRequestId },
+            { $set: { state: 'menu', updatedAt: new Date() }, $unset: { checkoutRequestId: '', paymentAmount: '', paymentPhone: '' } },
+        );
+    } catch (error: any) {
+        await meta.collection<any>('mpesa_transactions').updateOne(
+            { _id: txn._id, whatsappStatusNotifyClaimedAt: claimAt },
+            { $unset: { whatsappStatusNotifyClaimedAt: '' }, $set: { whatsappStatusNotifyError: clean(error?.message || error, 240) } },
+        ).catch(() => {});
+        console.error('[WhatsApp automation] M-PESA result could not be delivered', {
+            schoolId: txn.whatsappSchoolId, checkoutRequestId: txn.checkoutRequestId,
+            reason: clean(error?.message || error, 240),
+        });
     }
 }

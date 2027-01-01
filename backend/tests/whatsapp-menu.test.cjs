@@ -11,6 +11,7 @@ describe('ShuleCloud WhatsApp menu selections', () => {
         ['5', 'announcements', 'announcements'],
         ['6', 'calendar', 'calendar'],
         ['7', 'administration', 'administration'],
+        ['8', 'pay_fees', 'pay_fees'],
     ];
 
     for (const [number, rowId, action] of options) {
@@ -24,5 +25,10 @@ describe('ShuleCloud WhatsApp menu selections', () => {
         assert.equal(resolveWhatsAppMenuSelection('STATEMENT'), 'fee_statement');
         assert.equal(resolveWhatsAppMenuSelection('ADMISSION'), 'admission');
         assert.equal(resolveWhatsAppMenuSelection('STAFF'), 'staff');
+    });
+
+    it('recognizes the new WhatsApp M-PESA payment wording', () => {
+        assert.equal(resolveWhatsAppMenuSelection('Pay fees by M-PESA'), 'pay_fees');
+        assert.equal(resolveWhatsAppMenuSelection('PAY NOW'), 'pay_fees');
     });
 });

@@ -69,11 +69,21 @@ router.post(['/mpesa/callback', '/mpesa/stk-callback'], async (req, res) => {
                     });
                 }
             }
+            if (txn.whatsappSource && txn.tenantDbName) {
+                const tdb = getTenantDb(txn.tenantDbName);
+                const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
+                await notifyWhatsAppPaymentResult(tdb, txn, { status: 'completed', receipt: m.mpesaReceiptNumber || null });
+            }
         } else {
             await meta.collection('mpesa_transactions').updateOne(
                 { _id: txn._id },
                 { $set: { status: 'failed', resultCode: stk.ResultCode, resultDesc: stkResultMessage(stk.ResultCode, stk.ResultDesc), completedAt: new Date() } },
             );
+            if (txn.whatsappSource && txn.tenantDbName) {
+                const tdb = getTenantDb(txn.tenantDbName);
+                const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
+                await notifyWhatsAppPaymentResult(tdb, txn, { status: 'failed', message: stkResultMessage(stk.ResultCode, stk.ResultDesc) });
+            }
         }
     } catch (e) {
         console.error('[M-PESA] stk-callback error:', e);

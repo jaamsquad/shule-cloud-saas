@@ -296,6 +296,10 @@ export async function sweepPendingStk(): Promise<{ scanned: number; reconciled: 
                             amount: Number(m.amount) || txn.amount, receipt: String(m.mpesaReceiptNumber), phone: String(txn.phone || ''),
                         });
                     }
+                    if (txn.whatsappSource) {
+                        const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
+                        await notifyWhatsAppPaymentResult(tdb, txn, { status: 'completed', receipt: String(m.mpesaReceiptNumber || '') });
+                    }
                     reconciled++;
                 }
             } else if (rc && rc !== 0 && rc !== 1032 /* user cancelled still may update */) {
@@ -304,6 +308,10 @@ export async function sweepPendingStk(): Promise<{ scanned: number; reconciled: 
                     { _id: txn._id, status: { $in: ['pending', 'initiated'] } },
                     { $set: { status: 'failed', resultCode: rc, resultDesc: stkResultMessage(rc, data?.ResultDesc), completedAt: new Date(), reconciledVia: 'sweep' } },
                 );
+                if (txn.whatsappSource) {
+                    const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
+                    await notifyWhatsAppPaymentResult(tdb, txn, { status: 'failed', message: stkResultMessage(rc, data?.ResultDesc) });
+                }
             }
         } catch (e) { errors++; /* keep going — one bad tenant must not stop the sweep */ }
     }

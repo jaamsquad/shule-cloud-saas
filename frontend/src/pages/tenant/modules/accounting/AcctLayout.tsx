@@ -26,8 +26,8 @@ export default function AcctLayout() {
                     <div className="w-11 h-11 rounded-2xl bg-[#047857] flex items-center justify-center text-white"><Calculator className="w-5 h-5" /></div>
                     <div><h1 className="text-lg font-black text-slate-800">Accounting (General Ledger)</h1><p className="text-xs text-slate-500">Double-entry bookkeeping, statements & reconciliation</p></div>
                 </div>
-                <div className="flex gap-1 overflow-x-auto">
-                    {TABS.map(t => <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => `px-4 py-2.5 text-sm font-bold border-b-2 whitespace-nowrap transition-colors ${isActive ? "border-[#047857] text-[#047857]" : "border-transparent text-slate-500 hover:text-slate-800"}`}>{t.label}</NavLink>)}
+                <div className="flex flex-nowrap gap-1 overflow-x-auto overscroll-x-contain touch-pan-x -mx-3 px-3 sm:mx-0 sm:px-0 [scrollbar-width:thin]">
+                    {TABS.map(t => <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => `shrink-0 px-3 sm:px-4 py-2.5 text-sm font-bold border-b-2 whitespace-nowrap transition-colors ${isActive ? "border-[#047857] text-[#047857]" : "border-transparent text-slate-500 hover:text-slate-800"}`}>{t.label}</NavLink>)}
                 </div>
             </div>
             <div className="p-6"><Outlet /></div>

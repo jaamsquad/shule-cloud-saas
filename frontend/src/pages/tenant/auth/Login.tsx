@@ -76,7 +76,7 @@ export default function Login() {
     });
 
     // ── Fetch school branding when a subdomain is known ─────────────────────
-    const { data: schoolInfo, isLoading: schoolLoading, isFetched: schoolFetched } = useQuery<any>({
+    const { data: schoolInfo, error: schoolError, refetch: refetchSchoolInfo } = useQuery<any>({
         queryKey: ["public_school_info", activeSubdomain],
         queryFn: async () => {
             if (!activeSubdomain) return null;
@@ -85,11 +85,12 @@ export default function Login() {
         },
         enabled: !!activeSubdomain,
         staleTime: 5 * 60 * 1000,
-        retry: false, // don't retry 404s
+        retry: false,
+        refetchOnReconnect: true,
+        refetchOnWindowFocus: true,
     });
-
-    // School not found = on a subdomain, fetch completed, no data returned
-    const schoolNotFound = !!activeSubdomain && schoolFetched && !schoolInfo && !schoolLoading;
+    const schoolLookupStatus = (schoolError as any)?.response?.status;
+    const schoolLookupUnavailable = !!activeSubdomain && !schoolInfo && !!schoolError && (!schoolLookupStatus || schoolLookupStatus >= 500);
 
     // ── Owner impersonation: a one-time token passed in the URL ──────────────
     useEffect(() => {
@@ -245,7 +246,7 @@ export default function Login() {
             completeLogin(res.data);
         } catch (err: any) {
             const code = err.response?.data?.code;
-            const msg  = err.response?.data?.message || "Login failed. Check your credentials.";
+            const msg  = !err.response ? "Can't reach ShuleCloud right now. Check your internet connection and try again." : err.response?.data?.message || "Login failed. Check your credentials.";
             if (code === "TENANT_PENDING") {
                 // Account registered but not yet activated → waiting/activation page.
                 const sub = activeSubdomain || "";
@@ -262,111 +263,6 @@ export default function Login() {
             setIsLoading(false);
         }
     };
-
-    // ── Loading state (checking if subdomain exists) ─────────────────────────
-    if (activeSubdomain && schoolLoading) {
-        return (
-            <div className="h-screen flex items-center justify-center bg-[#f0f2ff]">
-                <div className="flex flex-col items-center gap-3">
-                    <Loader2 className="w-8 h-8 animate-spin text-[#1B5FE3]" />
-                    <p className="text-sm font-bold text-gray-500">Looking up <span className="text-[#1B5FE3]">{activeSubdomain}</span>…</p>
-                </div>
-            </div>
-        );
-    }
-
-    // ── Invalid subdomain → redirect to the root domain with ?notfound= ──────
-    if (schoolNotFound) {
-        const { protocol, hostname, port } = window.location;
-        const rootHost = (hostname === "localhost" || hostname.endsWith(".localhost"))
-            ? "localhost"
-            : hostname.split(".").slice(-2).join(".");   // manwellstore.com
-        const base = `${protocol}//${rootHost}${port ? `:${port}` : ""}`;
-        window.location.replace(`${base}/login?notfound=${encodeURIComponent(activeSubdomain)}`);
-        return null;
-    }
-
-    // ── School Not Found page (rendered at localhost when ?notfound= present) ─
-    const notFoundSubdomain = searchParams.get("notfound");
-    if (notFoundSubdomain && !activeSubdomain) {
-        return (
-            <div className="h-screen flex bg-[#f0f2ff] font-sans">
-                {/* Left: Not Found panel */}
-                <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
-                    <div className="max-w-sm w-full space-y-6">
-                        <div>
-                            <h1 className="text-3xl font-black mb-2" style={{ color: "#0A1B3F" }}>School Not Found</h1>
-                            <p className="text-sm text-gray-500 font-medium leading-relaxed">
-                                We couldn't find a school registered under
-                                <span className="font-black text-rose-600 mx-1 font-mono">"{notFoundSubdomain}"</span>.
-                                The subdomain may be incorrect or the school may not be registered yet.
-                            </p>
-                        </div>
-
-                        {/* Info card */}
-                        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 text-left space-y-3">
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">What can I do?</p>
-                            <ul className="space-y-2 text-sm text-gray-600">
-                                <li className="flex items-start gap-2">
-                                    <span className="text-[#1B5FE3] font-black mt-0.5">→</span>
-                                    Check the URL — make sure you typed the subdomain correctly
-                                </li>
-                                <li className="flex items-start gap-2">
-                                    <span className="text-[#1B5FE3] font-black mt-0.5">→</span>
-                                    Ask your school admin for the correct login link
-                                </li>
-                                <li className="flex items-start gap-2">
-                                    <span className="text-[#1B5FE3] font-black mt-0.5">→</span>
-                                    Register your school on ShuleCloud below
-                                </li>
-                            </ul>
-                        </div>
-
-                        {/* Actions */}
-                        <div className="space-y-3">
-                            <a href="/register"
-                                className="w-full h-12 bg-[#1B5FE3] hover:bg-[#1147B8] text-white font-bold rounded-xl flex items-center justify-center gap-2 transition-all shadow-sm text-sm">
-                                <Building2 className="w-4 h-4" />
-                                Register Your School on ShuleCloud
-                            </a>
-                            <a href="/login"
-                                className="w-full h-12 bg-white hover:bg-gray-50 text-gray-700 font-bold rounded-xl flex items-center justify-center gap-2 transition-all border border-gray-200 text-sm">
-                                <GraduationCap className="w-4 h-4 text-[#1B5FE3]" />
-                                Back to ShuleCloud Login
-                            </a>
-                        </div>
-
-                        {/* Subdomain hint */}
-                        <p className="text-[10px] text-gray-400 font-medium">
-                            Looking for your school? Schools access ShuleCloud at
-                            <span className="font-mono text-[#1B5FE3] mx-1">{subdomainHost("yourschool")}</span>
-                        </p>
-                    </div>
-                </div>
-
-                {/* Right: Brand panel */}
-                <div className="hidden lg:flex w-[45%] bg-[#0A1B3F] flex-col items-center justify-center p-12 text-center text-white overflow-hidden relative">
-                    <div className="relative z-10 space-y-4 max-w-sm">
-                        <h2 className="text-3xl font-black tracking-tight">Join ShuleCloud</h2>
-                        <p className="text-sm leading-relaxed font-medium" style={{ color: "#9DB6E8" }}>
-                            The all-in-one cloud platform for running your school — academics, finance and communication. Register your school and go live in minutes.
-                        </p>
-                        <div className="mt-6 grid grid-cols-2 gap-3 text-left">
-                            {["Free to start", "Setup in minutes", "Data isolated per school", "Mobile friendly"].map(t => (
-                                <div key={t} className="bg-white/10 rounded-xl px-3 py-2.5">
-                                    <span className="text-xs font-bold text-white/90">{t}</span>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                    <div className="absolute bottom-0 left-0 right-0 h-64 overflow-hidden opacity-10">
-                        <div className="w-96 h-96 rounded-full bg-[#1B5FE3] absolute -bottom-32 -left-16" />
-                        <div className="w-64 h-64 rounded-full bg-purple-400 absolute -bottom-20 right-10" />
-                    </div>
-                </div>
-            </div>
-        );
-    }
 
     return (
         <div className="h-screen flex bg-white font-sans overflow-hidden">
@@ -408,6 +304,17 @@ export default function Login() {
                         </p>
                         <h2 className="text-base font-bold text-[#1B5FE3]">Welcome Back!</h2>
                     </div>
+
+                    {schoolLookupUnavailable && (
+                        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
+                            <div className="flex items-center justify-between gap-3">
+                                <span>School details are temporarily unavailable. Your school login address is unchanged.</span>
+                                <button type="button" onClick={() => { void refetchSchoolInfo(); }} className="shrink-0 font-bold underline underline-offset-2">
+                                    Retry
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     {otp ? (
                         <OtpStep challenge={otp} onBack={() => { setOtp(null); setPassword(""); }} onDone={data => { setOtp(null); completeLogin(data); }} />

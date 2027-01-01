@@ -268,6 +268,16 @@ export default function IntegrationDetail() {
                                     </button>
                                 </div>
                                 <p className="mt-3 text-[10px] font-black uppercase tracking-wide text-slate-500">{config.automationEnabled === true || config.automationEnabled === "true" ? "Assistant on · Save to apply" : "Assistant off · Save to apply"}</p>
+                                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                                    <div className="max-w-2xl">
+                                        <p className="text-xs font-black text-gray-800">Allow M-PESA fee prompts in WhatsApp</p>
+                                        <p className="mt-1 text-[11px] leading-5 text-gray-500">Parents can request an STK prompt after their WhatsApp number is verified against the student. This also requires an enabled, configured school M-PESA account.</p>
+                                    </div>
+                                    <button type="button" role="switch" aria-checked={String(config.mpesaPaymentsEnabled).toLowerCase() === "true"} onClick={() => updateField("mpesaPaymentsEnabled", String(config.mpesaPaymentsEnabled).toLowerCase() === "true" ? "false" : "true")} className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${String(config.mpesaPaymentsEnabled).toLowerCase() === "true" ? "bg-emerald-600" : "bg-slate-300"}`} aria-label="Toggle M-PESA fee payments in WhatsApp">
+                                        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${String(config.mpesaPaymentsEnabled).toLowerCase() === "true" ? "left-6" : "left-1"}`} />
+                                    </button>
+                                </div>
+                                <p className="mt-2 text-[10px] font-black uppercase tracking-wide text-slate-500">{String(config.mpesaPaymentsEnabled).toLowerCase() === "true" ? "WhatsApp M-PESA payments on · Save to apply" : "WhatsApp M-PESA payments off · Save to apply"}</p>
                             </div>
                         )}
                         {/* Fields */}

@@ -49,6 +49,9 @@ export const getCommSettings = async (db: Db): Promise<any> => {
             } else if (wa.automationEnabled !== undefined && wa.automationEnabled !== null && wa.automationEnabled !== '') {
                 merged.whatsappAutomationEnabled = String(wa.automationEnabled).toLowerCase() === 'true';
             }
+            if (wa.mpesaPaymentsEnabled !== undefined && wa.mpesaPaymentsEnabled !== null && wa.mpesaPaymentsEnabled !== '') {
+                merged.whatsappMpesaPaymentsEnabled = String(wa.mpesaPaymentsEnabled).toLowerCase() === 'true';
+            }
             merged.whatsappApiKey = wa.accessToken || merged.whatsappApiKey;
             merged.whatsappPhoneNumberId = wa.phoneNumberId || merged.whatsappPhoneNumberId;
             merged.whatsappBusinessId = wa.businessId || merged.whatsappBusinessId;

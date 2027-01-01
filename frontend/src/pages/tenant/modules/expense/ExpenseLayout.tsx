@@ -24,10 +24,10 @@ export default function ExpenseLayout() {
                     <div className="w-11 h-11 rounded-2xl bg-[#B45309] flex items-center justify-center text-white"><Wallet className="w-5 h-5" /></div>
                     <div><h1 className="text-lg font-black text-slate-800">Expense Management</h1><p className="text-xs text-slate-500">Plan, record, approve and report all school expenditure</p></div>
                 </div>
-                <div className="flex gap-1 overflow-x-auto">
+                <div className="flex flex-nowrap gap-1 overflow-x-auto overscroll-x-contain touch-pan-x -mx-3 px-3 sm:mx-0 sm:px-0 [scrollbar-width:thin]">
                     {TABS.map(t => (
                         <NavLink key={t.to} to={t.to} end={t.end}
-                            className={({ isActive }) => `px-4 py-2.5 text-sm font-bold border-b-2 whitespace-nowrap transition-colors ${isActive ? "border-[#B45309] text-[#B45309]" : "border-transparent text-slate-500 hover:text-slate-800"}`}>
+                            className={({ isActive }) => `shrink-0 px-3 sm:px-4 py-2.5 text-sm font-bold border-b-2 whitespace-nowrap transition-colors ${isActive ? "border-[#B45309] text-[#B45309]" : "border-transparent text-slate-500 hover:text-slate-800"}`}>
                             {t.label}
                         </NavLink>
                     ))}

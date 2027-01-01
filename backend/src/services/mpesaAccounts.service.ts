@@ -154,9 +154,10 @@ export function accountCodes(a: MpesaAccount): string[] {
 // mpesa.routes.ts) now carries accountId so a later status poll queries the SAME
 // account's Daraja app that the push was sent from.
 
-export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; studentId: string; phone: string; amount: number; purpose?: 'wallet' | 'fees'; accountRef?: string; studentName?: string; registrationNo?: string; invoiceId?: string; accountId?: string }) {
+export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; studentId: string; phone: string; amount: number; purpose?: 'wallet' | 'fees'; accountRef?: string; studentName?: string; registrationNo?: string; invoiceId?: string; accountId?: string; whatsapp?: { chatPhone: string; schoolId: string; provider?: string | null; accountId?: string | null; chatJid?: string | null; chatJidAlt?: string | null } }) {
     const account = opts.accountId ? await getAccount(db, opts.accountId) : await getDefaultAccount(db);
     if (!account) throw new Error('M-PESA is not configured for this school.');
+    if (account.enabled === false) throw new Error('There is no enabled M-PESA account for this school.');
     const cfg = toConfig(account);
     if (!isMpesaConfigured(cfg)) throw new Error('M-PESA is not configured for this school.');
     if (!cfg.callbackBase) throw new Error('M-PESA callback URL is not configured.');
@@ -172,6 +173,15 @@ export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; stu
         tenantDbName: opts.tenantDbName, studentId: opts.studentId, studentName: opts.studentName,
         registrationNo: opts.registrationNo, invoiceId: opts.invoiceId || null, amount: Number(opts.amount), phone: opts.phone,
         accountId: String(account._id),
+        ...(opts.whatsapp ? {
+            whatsappSource: true,
+            whatsappChatPhone: opts.whatsapp.chatPhone,
+            whatsappSchoolId: opts.whatsapp.schoolId,
+            whatsappProvider: opts.whatsapp.provider || null,
+            whatsappAccountId: opts.whatsapp.accountId || null,
+            whatsappChatJid: opts.whatsapp.chatJid || null,
+            whatsappChatJidAlt: opts.whatsapp.chatJidAlt || null,
+        } : {}),
         status: 'pending', applied: false, createdAt: new Date(),
     });
     return { checkoutRequestId: r.checkoutRequestId, message: r.customerMessage || 'Enter your M-PESA PIN on the phone to complete.' };
@@ -203,6 +213,10 @@ export async function checkStkAndComplete(db: Db, checkoutRequestId: string) {
                 const ref = receipt || checkoutRequestId;
                 if (txn.purpose === 'wallet') await creditWallet(db, txn.studentId, txn.amount, { source: 'M-PESA', reference: ref, by: 'mpesa' });
                 else await applyMpesaPayment(db, { studentId: txn.studentId, studentName: txn.studentName, registrationNo: txn.registrationNo, invoiceId: txn.invoiceId, amount: txn.amount, receipt: ref });
+                if (txn.whatsappSource) {
+                    const { notifyWhatsAppPaymentResult } = await import('./whatsapp/automation.service');
+                    await notifyWhatsAppPaymentResult(db, txn, { status: 'completed', receipt });
+                }
             }
             return { status: 'completed' as const, receipt };
         }
@@ -214,6 +228,10 @@ export async function checkStkAndComplete(db: Db, checkoutRequestId: string) {
         if (!isNaN(code) && code !== 0 && !stillProcessing) {
             const msg = stkResultMessage(code, q.ResultDesc);
             await meta.collection('mpesa_transactions').updateOne({ _id: txn._id }, { $set: { status: 'failed', resultDesc: msg } });
+            if (txn.whatsappSource) {
+                const { notifyWhatsAppPaymentResult } = await import('./whatsapp/automation.service');
+                await notifyWhatsAppPaymentResult(db, txn, { status: 'failed', message: msg });
+            }
             return { status: 'failed' as const, message: msg };
         }
     } catch { /* query failed transiently — treat as still pending */ }
