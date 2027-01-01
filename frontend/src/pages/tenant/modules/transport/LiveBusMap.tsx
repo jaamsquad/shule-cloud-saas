@@ -9,6 +9,7 @@ import {
     ScaleControl,
     setWorkerUrl,
     type GeoJSONSource,
+    type StyleSpecification,
 } from "maplibre-gl";
 import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { Feature, FeatureCollection, LineString } from "geojson";
@@ -43,6 +44,18 @@ export type RoadRouteSummary = { distanceKm: number; durationMinutes: number; so
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/positron";
 const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark";
+const OSM_RASTER_FALLBACK: StyleSpecification = {
+    version: 8,
+    sources: {
+        osmFallback: {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+        },
+    },
+    layers: [{ id: "osmFallback", type: "raster", source: "osmFallback", minzoom: 0, maxzoom: 19 }],
+};
 // FOSSGIS operates a free OSRM endpoint with a one-request-per-second limit.
 // Set VITE_OSRM_BASE_URL to a ShuleCloud-managed OSRM instance for higher scale.
 const OSRM_BASE = String(import.meta.env.VITE_OSRM_BASE_URL || "https://routing.openstreetmap.de/routed-car").replace(/\/+$/, "");
@@ -140,8 +153,13 @@ export default function LiveBusMap({
     const routeSourceReadyRef = useRef(false);
     const routeAbortRef = useRef<AbortController | null>(null);
     const routeRequestAtRef = useRef(0);
+    const fallbackTimerRef = useRef<number | null>(null);
+    const fallbackTimerDelayRef = useRef<number | null>(null);
+    const fallbackAttemptedRef = useRef(false);
     const routeCacheRef = useRef(new Map<string, { geometry: number[][]; distanceKm: number; durationMinutes: number; instructions: RoadRouteInstruction[] }>());
     const [styleMode, setStyleMode] = useState<"light" | "dark">("light");
+    const [basemapFallback, setBasemapFallback] = useState(false);
+    const [basemapError, setBasemapError] = useState("");
     const [routeSourceLabel, setRouteSourceLabel] = useState<"road" | "gps" | "none">("none");
     const [routeSummary, setRouteSummary] = useState<RoadRouteSummary>(null);
 
@@ -190,14 +208,60 @@ export default function LiveBusMap({
             routeSourceReadyRef.current = true;
             (map.getSource("shulecloud-live-route") as GeoJSONSource | undefined)?.setData(routeDataRef.current);
         };
-        map.on("style.load", ensureRouteLayer);
+        const clearFallbackTimer = () => {
+            if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
+            fallbackTimerRef.current = null;
+            fallbackTimerDelayRef.current = null;
+        };
+        const useRasterFallback = (message: string) => {
+            if (mapRef.current !== map || fallbackAttemptedRef.current) return;
+            clearFallbackTimer();
+            fallbackAttemptedRef.current = true;
+            setBasemapError(message);
+            setBasemapFallback(true);
+            map.setStyle(OSM_RASTER_FALLBACK);
+        };
+        const scheduleRasterFallback = (message: string, delay = 2_500) => {
+            setBasemapError(message);
+            if (fallbackAttemptedRef.current) return;
+            if (fallbackTimerRef.current != null && fallbackTimerDelayRef.current != null && fallbackTimerDelayRef.current <= delay) return;
+            clearFallbackTimer();
+            fallbackTimerDelayRef.current = delay;
+            fallbackTimerRef.current = window.setTimeout(() => useRasterFallback(message), delay);
+        };
+        map.on("style.load", () => {
+            clearFallbackTimer();
+            ensureRouteLayer();
+            setBasemapError("");
+            fallbackTimerDelayRef.current = 10_000;
+            fallbackTimerRef.current = window.setTimeout(() => {
+                if (!map.areTilesLoaded()) {
+                    useRasterFallback("Map tiles did not finish loading. Trying the OpenStreetMap fallback.");
+                } else {
+                    clearFallbackTimer();
+                }
+            }, 10_000);
+            map.once("idle", clearFallbackTimer);
+        });
         map.on("error", (event) => {
-            // Keep app-level data polling alive if a remote style/tile request fails.
-            if (event.error) console.warn("MapLibre style/tile request failed", event.error.message);
+            // GPS markers still work when third-party map requests fail. Surface
+            // that separately, then recover with the OSM raster map if vector tiles
+            // cannot load from the current network.
+            const message = event.error?.message || "The map style or tiles could not be loaded.";
+            console.warn("MapLibre style/tile request failed", message);
+            scheduleRasterFallback(message);
         });
         map.on("load", ensureRouteLayer);
+        // Some proxies keep a blocked style request pending without emitting a
+        // useful error. Don't leave the user on an empty canvas indefinitely.
+        fallbackTimerDelayRef.current = 10_000;
+        fallbackTimerRef.current = window.setTimeout(
+            () => useRasterFallback("The vector map did not finish loading. Trying the OpenStreetMap fallback."),
+            10_000,
+        );
 
         return () => {
+            clearFallbackTimer();
             routeAbortRef.current?.abort();
             busMarkersRef.current.forEach((marker) => marker.remove());
             stopMarkersRef.current.forEach((marker) => marker.remove());
@@ -396,7 +460,39 @@ export default function LiveBusMap({
         if (!map) return;
         const next = styleMode === "light" ? "dark" : "light";
         setStyleMode(next);
+        fallbackAttemptedRef.current = false;
+        setBasemapFallback(false);
+        setBasemapError("");
+        if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerDelayRef.current = 10_000;
         map.setStyle(next === "light" ? LIGHT_STYLE : DARK_STYLE);
+        fallbackTimerRef.current = window.setTimeout(() => {
+            if (!map.isStyleLoaded()) {
+                setBasemapError("The vector map did not finish loading. Trying the OpenStreetMap fallback.");
+                fallbackAttemptedRef.current = true;
+                setBasemapFallback(true);
+                map.setStyle(OSM_RASTER_FALLBACK);
+            }
+        }, 10_000);
+    };
+
+    const retryVectorStyle = () => {
+        const map = mapRef.current;
+        if (!map) return;
+        fallbackAttemptedRef.current = false;
+        setBasemapFallback(false);
+        setBasemapError("");
+        if (fallbackTimerRef.current != null) window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerDelayRef.current = 10_000;
+        map.setStyle(styleMode === "light" ? LIGHT_STYLE : DARK_STYLE);
+        fallbackTimerRef.current = window.setTimeout(() => {
+            if (!map.isStyleLoaded()) {
+                fallbackAttemptedRef.current = true;
+                setBasemapFallback(true);
+                setBasemapError("The vector map did not finish loading. Trying the OpenStreetMap fallback.");
+                map.setStyle(OSM_RASTER_FALLBACK);
+            }
+        }, 10_000);
     };
 
     return (
@@ -410,6 +506,8 @@ export default function LiveBusMap({
                 {routeSourceLabel === "road" && routeSummary && <span className="sc-maplibre-distance">Road route · {routeSummary.distanceKm.toFixed(1)} km</span>}
                 {routeSourceLabel === "gps" && <span className="sc-maplibre-distance">Live GPS trail</span>}
             </div>
+            {basemapFallback && <div className="sc-maplibre-fallback-label">Vector tiles unavailable · using OpenStreetMap fallback</div>}
+            {basemapError && <div className="sc-maplibre-error"><div><b>Map layer failed to load</b><span>{basemapError}</span></div><button type="button" onClick={retryVectorStyle}>Retry vector map</button></div>}
             {!validPoint(schoolLocation) && <div className="sc-maplibre-school-hint">Set the school pin in Institute Profile to show the school origin and road distance.</div>}
             {!locatedBuses.length && <div className="sc-maplibre-no-gps"><b>No bus GPS location yet</b><span>Live markers appear when a driver app sends a location.</span></div>}
         </div>
