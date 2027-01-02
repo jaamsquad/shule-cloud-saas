@@ -1,8 +1,7 @@
 import { Router } from 'express';
-import { getMetaDb, getTenantDb } from '../lib/mongodb';
-import { parseStkCallback, applyMpesaPayment, stkResultMessage } from '../services/mpesa.service';
-import { creditWallet } from '../services/wallet.service';
-import { creditSmsWallet } from '../services/smsWallet.service';
+import { getMetaDb } from '../lib/mongodb';
+import { parseStkCallback } from '../services/mpesa.service';
+import { completeStkPayment, failStkPayment } from '../services/mpesaStkCompletion.service';
 import { handleBusinessCallback } from '../services/bizDocs.service';
 import { activateSubscription } from '../services/subscription.service';
 
@@ -51,39 +50,12 @@ router.post(['/mpesa/callback', '/mpesa/stk-callback'], async (req, res) => {
 
         if (Number(stk.ResultCode) === 0) {
             const m = parseStkCallback(stk);
-            // Guard against double-credit (callback + status poll).
-            const upd = await meta.collection('mpesa_transactions').updateOne(
-                { _id: txn._id, applied: { $ne: true } },
-                { $set: { status: 'completed', applied: true, mpesaReceipt: m.mpesaReceiptNumber, resultDesc: stk.ResultDesc, completedAt: new Date() } },
-            );
-            if (upd.modifiedCount > 0 && txn.tenantDbName) {
-                const tdb = getTenantDb(txn.tenantDbName);
-                if (txn.purpose === 'sms') {
-                    await creditSmsWallet(tdb, txn.smsCount, { source: 'M-PESA', reference: m.mpesaReceiptNumber, description: `Topped up with KSH ${txn.amount}` });
-                } else if (txn.purpose === 'wallet') {
-                    await creditWallet(tdb, txn.studentId, m.amount || txn.amount, { source: 'M-PESA', reference: m.mpesaReceiptNumber, by: 'mpesa' });
-                } else {
-                    await applyMpesaPayment(tdb, {
-                        studentId: txn.studentId, studentName: txn.studentName, registrationNo: txn.registrationNo, invoiceId: txn.invoiceId,
-                        amount: m.amount || txn.amount, receipt: m.mpesaReceiptNumber, phone: String(m.phoneNumber || txn.phone || ''),
-                    });
-                }
-            }
-            if (txn.whatsappSource && txn.tenantDbName) {
-                const tdb = getTenantDb(txn.tenantDbName);
-                const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
-                await notifyWhatsAppPaymentResult(tdb, txn, { status: 'completed', receipt: m.mpesaReceiptNumber || null });
-            }
+            await completeStkPayment(String(stk.CheckoutRequestID), {
+                source: 'callback', amount: m.amount, receipt: m.mpesaReceiptNumber,
+                phone: m.phoneNumber, resultCode: stk.ResultCode, resultDesc: stk.ResultDesc,
+            });
         } else {
-            await meta.collection('mpesa_transactions').updateOne(
-                { _id: txn._id },
-                { $set: { status: 'failed', resultCode: stk.ResultCode, resultDesc: stkResultMessage(stk.ResultCode, stk.ResultDesc), completedAt: new Date() } },
-            );
-            if (txn.whatsappSource && txn.tenantDbName) {
-                const tdb = getTenantDb(txn.tenantDbName);
-                const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
-                await notifyWhatsAppPaymentResult(tdb, txn, { status: 'failed', message: stkResultMessage(stk.ResultCode, stk.ResultDesc) });
-            }
+            await failStkPayment(String(stk.CheckoutRequestID), { resultCode: stk.ResultCode, resultDesc: stk.ResultDesc });
         }
     } catch (e) {
         console.error('[M-PESA] stk-callback error:', e);

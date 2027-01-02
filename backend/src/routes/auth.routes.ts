@@ -5,7 +5,7 @@ import { Db, ObjectId } from 'mongodb';
 import jwt from 'jsonwebtoken';
 import { ensureWallet, creditWallet, debitWallet, getTransactions, setWalletStatus, setWalletLimits, getWalletSettings } from '../services/wallet.service';
 import { resolveMpesaConfig, stkPush, stkQuery, isMpesaConfigured, applyMpesaPayment, platformCallbackBaseV1 } from '../services/mpesa.service';
-import { checkStkAndComplete, getPromptAccount, toConfig as toMpesaConfig } from '../services/mpesaAccounts.service';
+import { checkStkAndComplete, initiateStkTopup } from '../services/mpesaAccounts.service';
 import { resolveStaffPermissions, permsToModules, resolveStaffCrud } from '../lib/permissions';
 import { buildStudentExamRouter } from '../modules/onlineExam/onlineExam.student.routes';
 import { currentTerm as cbcCurrentTerm } from '../modules/cbc/cbcTerm';
@@ -1771,29 +1771,16 @@ router.get('/student-portal/fee-structure', authed(async (req, res, db, decoded)
 // ─── Shared M-PESA STK helpers (student & parent) ─────────────────────────────
 const initiateStk = async (req: Request, db: Db, sid: string, purpose: 'fees' | 'wallet' = 'fees', channel: 'parentPortal' | 'studentPortal' = 'studentPortal') => {
     const { phone, amount, invoiceId } = req.body || {};
-    if (!phone || !amount || Number(amount) <= 0) throw new Error('Phone number and a valid amount are required');
-    const account = await getPromptAccount(db, channel);
-    if (!account) throw new Error('M-PESA payment is not set up for your school yet.');
-    const cfg = toMpesaConfig(account);
-    if (!isMpesaConfigured(cfg)) throw new Error('M-PESA payment is not set up for your school yet.');
-    if (!cfg.callbackBase) throw new Error('M-PESA callback URL is not configured. Contact the school administrator.');
-
+    if (!phone || !amount || !Number.isSafeInteger(Number(amount)) || Number(amount) <= 0) throw new Error('Phone number and a positive whole KES amount are required');
     const student = isObjId(sid) ? await db.collection('students').findOne({ _id: new ObjectId(sid) }) : null;
+    if (!student) throw new Error('The student could not be verified in this school.');
     const regNo = student?.registrationNo || student?.admNo || 'Fees';
-    const r = await stkPush(cfg, {
-        phone, amount: Number(amount),
-        accountRef: regNo,            // M-PESA account number = student reg number
-        description: purpose === 'wallet' ? 'Wallet top-up' : 'School fees',
-        callbackUrl: `${platformCallbackBaseV1()}/mpesa/callback`,
+    return initiateStkTopup(db, {
+        tenantDbName: String(db.databaseName || (req as any).tenantContext?.databaseName || ''),
+        studentId: sid, studentName: student.studentName, registrationNo: regNo,
+        phone, amount: Number(amount), accountRef: regNo,
+        purpose, invoiceId: purpose === 'wallet' ? undefined : (invoiceId || undefined), channel,
     });
-    await getMetaDb().collection('mpesa_transactions').insertOne({
-        checkoutRequestId: r.checkoutRequestId, merchantRequestId: r.merchantRequestId, purpose,
-        tenantDbName: (req as any).tenantContext?.databaseName, studentId: sid, studentName: student?.studentName,
-        registrationNo: regNo, invoiceId: purpose === 'wallet' ? null : (invoiceId || null), amount: Number(amount), phone,
-        accountId: String(account._id),
-        status: 'pending', applied: false, createdAt: new Date(),
-    });
-    return { checkoutRequestId: r.checkoutRequestId, message: r.customerMessage || 'Enter your M-PESA PIN on your phone to complete.' };
 };
 
 const checkStkStatus = (req: Request, db: Db) => checkStkAndComplete(db, String(req.query.checkoutRequestId || ''));

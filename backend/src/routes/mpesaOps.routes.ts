@@ -3,12 +3,10 @@ import { ObjectId } from 'mongodb';
 import jwt from 'jsonwebtoken';
 import { getMetaDb, getTenantDb } from '../lib/mongodb';
 import {
-    reverseTransaction, b2cPayment, transactionStatus, stkQuery,
-    platformCallbackBaseV1, applyMpesaPayment, stkResultMessage, parseStkCallback,
+    reverseTransaction, b2cPayment, transactionStatus,
+    platformCallbackBaseV1,
 } from '../services/mpesa.service';
-import { getAccount, getDefaultAccount, toConfig, listAccounts } from '../services/mpesaAccounts.service';
-import { creditWallet } from '../services/wallet.service';
-import { creditSmsWallet } from '../services/smsWallet.service';
+import { getAccount, getDefaultAccount, toConfig, listAccounts, checkStkAndComplete } from '../services/mpesaAccounts.service';
 
 // ─── M-PESA operations ─────────────────────────────────────────────────────────
 // School-admin surfaces for the Daraja operations that go beyond collection:
@@ -195,48 +193,23 @@ router.post('/mpesa/ops/status-query', requireAdmin, async (req: Request, res: R
         const { checkoutRequestId, transactionId, accountId } = req.body || {};
         if (!checkoutRequestId && !transactionId) return res.status(400).json({ message: 'checkoutRequestId or transactionId required.' });
 
+        if (checkoutRequestId) {
+            const db = tenantDb(req);
+            const meta = getMetaDb();
+            const txn = await meta.collection('mpesa_transactions').findOne({ checkoutRequestId: String(checkoutRequestId) });
+            if (!txn || String(txn.tenantDbName || '') !== String(db.databaseName || '') || (accountId && String(txn.accountId || '') !== String(accountId))) {
+                return res.status(404).json({ message: 'STK transaction not found for this school.' });
+            }
+            const result = await checkStkAndComplete(db, String(checkoutRequestId));
+            const message = result.status === 'completed' ? 'Payment successful.'
+                : result.status === 'failed' ? String((result as any).message || 'Payment failed.')
+                    : result.status === 'review' ? 'Payment needs school review.' : 'Payment is awaiting Safaricom verification.';
+            return res.json({ ok: true, data: result, humanMessage: message });
+        }
+
         const acc = await resolveAccount(req, accountId);
         const cfg = toConfig(acc);
         const base = platformCallbackBaseV1();
-
-        if (checkoutRequestId) {
-            const data = await stkQuery(cfg, String(checkoutRequestId));
-            // Reconcile — if STK succeeded but our row is still pending, apply it now.
-            const meta = getMetaDb();
-            const txn = await meta.collection('mpesa_transactions').findOne({ checkoutRequestId });
-            if (txn && Number(data?.ResultCode) === 0 && !txn.applied) {
-                const synthetic = { ResultCode: 0, ResultDesc: data?.ResultDesc, CallbackMetadata: { Item: [
-                    { Name: 'Amount', Value: txn.amount },
-                    { Name: 'MpesaReceiptNumber', Value: data?.MpesaReceiptNumber || `S${Date.now().toString().slice(-8)}` },
-                    { Name: 'PhoneNumber', Value: txn.phone },
-                ] } } as any;
-                const upd = await meta.collection('mpesa_transactions').updateOne(
-                    { _id: txn._id, applied: { $ne: true } },
-                    { $set: { status: 'completed', applied: true, mpesaReceipt: synthetic.CallbackMetadata.Item[1].Value, resultDesc: data?.ResultDesc, completedAt: new Date(), reconciledVia: 'status-query' } },
-                );
-                if (upd.modifiedCount > 0 && txn.tenantDbName) {
-                    const tdb = getTenantDb(txn.tenantDbName);
-                    const m = parseStkCallback(synthetic);
-                    if (txn.purpose === 'sms') {
-                        await creditSmsWallet(tdb, txn.smsCount, { source: 'M-PESA', reference: String(m.mpesaReceiptNumber), description: `Topped up with KSH ${txn.amount}` });
-                    } else if (txn.purpose === 'wallet') {
-                        await creditWallet(tdb, txn.studentId, Number(m.amount) || txn.amount, { source: 'M-PESA', reference: String(m.mpesaReceiptNumber), by: 'mpesa' });
-                    } else {
-                        await applyMpesaPayment(tdb, {
-                            studentId: txn.studentId, studentName: txn.studentName, registrationNo: txn.registrationNo, invoiceId: txn.invoiceId,
-                            amount: Number(m.amount) || txn.amount, receipt: String(m.mpesaReceiptNumber), phone: String(txn.phone || ''),
-                        });
-                    }
-                }
-            } else if (txn && Number(data?.ResultCode) && Number(data.ResultCode) !== 0 && !txn.applied) {
-                await meta.collection('mpesa_transactions').updateOne(
-                    { _id: txn._id },
-                    { $set: { status: 'failed', resultCode: Number(data.ResultCode), resultDesc: stkResultMessage(Number(data.ResultCode), data?.ResultDesc), completedAt: new Date() } },
-                );
-            }
-            return res.json({ ok: true, data, humanMessage: stkResultMessage(Number(data?.ResultCode), data?.ResultDesc) });
-        }
-
         if (!base) return res.status(400).json({ message: 'MPESA_CALLBACK_URL is not configured.' });
         const data = await transactionStatus(cfg, {
             transactionId: String(transactionId),
@@ -244,21 +217,22 @@ router.post('/mpesa/ops/status-query', requireAdmin, async (req: Request, res: R
             queueUrl: `${base}/pesa/timeout`,
             remarks: 'Admin status query',
         });
-        res.json({ ok: true, async: true, message: 'Status queried. The verdict will land via the result callback.', data });
+        return res.json({ ok: true, async: true, message: 'Status queried. Safaricom will post the verdict to the result callback.', data });
     } catch (e: any) { res.status(400).json({ message: e.message }); }
 });
 
-// ─── Scheduled sweep: reconcile pending STK transactions ───────────────────────
-// Runs from server.ts every 2 minutes. For each tenant's pending STK (older than
-// 60s, newer than 2h) run stkQuery against the matching account and apply the
-// verdict so the user doesn't have to wait for Safaricom to redeliver a lost
-// callback. Exported for use by both the scheduler and manual admin triggers.
+// Scheduled reconciliation uses the same tenant-scoped STK query/completion path
+// as portal polling and the admin status endpoint.
 export async function sweepPendingStk(): Promise<{ scanned: number; reconciled: number; errors: number }> {
     const meta = getMetaDb();
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
     const oneMinuteAgo = new Date(Date.now() - 60_000);
     const pending = await meta.collection('mpesa_transactions').find({
-        status: { $in: ['pending', 'initiated'] }, applied: { $ne: true },
+        $or: [
+            { status: { $in: ['pending', 'initiated'] } },
+            { status: 'processing', completionStartedAt: { $lte: new Date(Date.now() - 120_000) } },
+        ],
+        applied: { $ne: true },
         createdAt: { $gte: twoHoursAgo, $lte: oneMinuteAgo },
         checkoutRequestId: { $exists: true },
     }).limit(100).toArray();
@@ -267,61 +241,14 @@ export async function sweepPendingStk(): Promise<{ scanned: number; reconciled: 
     for (const txn of pending) {
         try {
             if (!txn.tenantDbName) continue;
-            const tdb = getTenantDb(txn.tenantDbName);
-            const acc = txn.accountId
-                ? await getAccount(tdb, String(txn.accountId))
-                : await getDefaultAccount(tdb);
-            if (!acc) continue;
-            const data = await stkQuery(toConfig(acc), txn.checkoutRequestId);
-            const rc = Number(data?.ResultCode);
-            if (rc === 0) {
-                const synthetic = { ResultCode: 0, CallbackMetadata: { Item: [
-                    { Name: 'Amount', Value: txn.amount },
-                    { Name: 'MpesaReceiptNumber', Value: data?.MpesaReceiptNumber || `S${Date.now().toString().slice(-8)}` },
-                    { Name: 'PhoneNumber', Value: txn.phone },
-                ] } } as any;
-                const upd = await meta.collection('mpesa_transactions').updateOne(
-                    { _id: txn._id, applied: { $ne: true } },
-                    { $set: { status: 'completed', applied: true, mpesaReceipt: synthetic.CallbackMetadata.Item[1].Value, completedAt: new Date(), reconciledVia: 'sweep' } },
-                );
-                if (upd.modifiedCount > 0) {
-                    const m = parseStkCallback(synthetic);
-                    if (txn.purpose === 'sms') {
-                        await creditSmsWallet(tdb, txn.smsCount, { source: 'M-PESA', reference: String(m.mpesaReceiptNumber), description: `Topped up with KSH ${txn.amount}` });
-                    } else if (txn.purpose === 'wallet') {
-                        await creditWallet(tdb, txn.studentId, Number(m.amount) || txn.amount, { source: 'M-PESA', reference: String(m.mpesaReceiptNumber), by: 'mpesa' });
-                    } else {
-                        await applyMpesaPayment(tdb, {
-                            studentId: txn.studentId, studentName: txn.studentName, registrationNo: txn.registrationNo, invoiceId: txn.invoiceId,
-                            amount: Number(m.amount) || txn.amount, receipt: String(m.mpesaReceiptNumber), phone: String(txn.phone || ''),
-                        });
-                    }
-                    if (txn.whatsappSource) {
-                        const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
-                        await notifyWhatsAppPaymentResult(tdb, txn, { status: 'completed', receipt: String(m.mpesaReceiptNumber || '') });
-                    }
-                    reconciled++;
-                }
-            } else if (rc && rc !== 0 && rc !== 1032 /* user cancelled still may update */) {
-                // Terminal failure — mark it so the UI stops spinning.
-                await meta.collection('mpesa_transactions').updateOne(
-                    { _id: txn._id, status: { $in: ['pending', 'initiated'] } },
-                    { $set: { status: 'failed', resultCode: rc, resultDesc: stkResultMessage(rc, data?.ResultDesc), completedAt: new Date(), reconciledVia: 'sweep' } },
-                );
-                if (txn.whatsappSource) {
-                    const { notifyWhatsAppPaymentResult } = await import('../services/whatsapp/automation.service');
-                    await notifyWhatsAppPaymentResult(tdb, txn, { status: 'failed', message: stkResultMessage(rc, data?.ResultDesc) });
-                }
-            }
-        } catch (e) { errors++; /* keep going — one bad tenant must not stop the sweep */ }
+            const tenant = getTenantDb(String(txn.tenantDbName));
+            const result = await checkStkAndComplete(tenant, String(txn.checkoutRequestId));
+            if (result.status === 'completed' || result.status === 'failed') reconciled++;
+        } catch { errors++; }
     }
     return { scanned: pending.length, reconciled, errors };
 }
 
-// ─── Super-admin: cross-tenant monitoring ──────────────────────────────────────
-// Lives under /api/v1/owner/mpesa/... — platform-level M-PESA health across every
-// tenant. Reveals NO secrets — only counts, status, callback health. For the
-// ShuleCloud super-admin dashboard.
 router.get('/owner/mpesa/overview', requireOwnerToken, async (_req: Request, res: Response) => {
     try {
         const meta = getMetaDb();

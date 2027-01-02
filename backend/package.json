@@ -10,7 +10,8 @@
     "start": "node dist/server.js",
     "dev": "nodemon src/server.ts",
     "build": "tsc",
-    "test:whatsapp-menu": "npm run build && node --test tests/whatsapp-menu.test.cjs"
+    "test:whatsapp-menu": "npm run build && node --test tests/whatsapp-menu.test.cjs",
+    "test:mpesa-stk": "npm run build && node --test tests/mpesa-stk.test.cjs"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",

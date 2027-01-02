@@ -1,4 +1,5 @@
 import { Db, ObjectId } from 'mongodb';
+import { createHash } from 'crypto';
 
 // ─── Safaricom Daraja (M-PESA) integration ──────────────────────────────────────
 // Pure Daraja API client functions (stkPush, registerC2BUrls, pullTransactions…)
@@ -15,6 +16,8 @@ export interface MpesaConfig {
     secret: string;
     shortcode: string;              // Paybill number, OR a Till's Head Office/Store number
     tillNumber?: string;            // Till/Buy Goods only: the actual till number (PartyB)
+    stkBusinessShortcode?: string;  // Explicit STK fields; legacy C2B account fields keep their existing meaning.
+    stkPartyB?: string;
     passkey: string;
     txType: string;                 // CustomerPayBillOnline | CustomerBuyGoodsOnline
     initiator?: string;             // for Transaction Status / B2C
@@ -79,7 +82,7 @@ export const resolveMpesaConfig = async (db: Db): Promise<MpesaConfig> => {
     };
 };
 
-export const isMpesaConfigured = (c: MpesaConfig): boolean => !!(c.key && c.secret && c.shortcode && c.passkey);
+export const isMpesaConfigured = (c: MpesaConfig): boolean => !!(c.key && c.secret && (c.stkBusinessShortcode || c.shortcode) && c.passkey);
 
 /** Normalise a Kenyan phone number to 2547XXXXXXXX. */
 export const normalizeMsisdn = (raw: string): string => {
@@ -89,8 +92,14 @@ export const normalizeMsisdn = (raw: string): string => {
     return p;
 };
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const timestamp = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; };
+export function formatDarajaTimestamp(date = new Date()): string {
+    const parts = new Map(new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(date).map(part => [part.type, part.value]));
+    return `${parts.get('year')}${parts.get('month')}${parts.get('day')}${parts.get('hour')}${parts.get('minute')}${parts.get('second')}`;
+}
+const timestamp = () => formatDarajaTimestamp();
 const b64 = (s: string) => Buffer.from(s).toString('base64');
 
 // ─── OAuth token (cached per consumer key) ──────────────────────────────────────
@@ -129,7 +138,8 @@ async function getAccessTokenFor(c: Pick<MpesaConfig, 'base' | 'env'>, key: stri
     if (looksMalformed(key) || looksMalformed(secret)) {
         throw new Error('Your Consumer Key or Consumer Secret contains whitespace or an invalid character (often from copy-pasting) — re-copy them from your Daraja app and re-save.');
     }
-    const cacheKey = `${c.env}:${key}`;
+    const secretFingerprint = createHash('sha256').update(secret).digest('hex').slice(0, 16);
+    const cacheKey = `${c.env}:${key}:${secretFingerprint}`;
     const cached = tokenCache.get(cacheKey);
     if (cached && cached.expires > Date.now() + 60_000) return cached.token;
 
@@ -188,34 +198,46 @@ async function daraja(c: MpesaConfig, path: string, body: any, part: 'main' | 'c
 // ─── STK Push ───────────────────────────────────────────────────────────────────
 export interface StkPushParams { phone: string; amount: number; accountRef: string; description?: string; callbackUrl: string }
 
-export async function stkPush(c: MpesaConfig, { phone, amount, accountRef, description, callbackUrl }: StkPushParams) {
+export function buildStkPushPayload(c: MpesaConfig, { phone, amount, accountRef, description, callbackUrl }: StkPushParams, ts: string) {
     if (!isMpesaConfigured(c)) throw new Error('M-PESA is not configured for this school.');
-    const ts = timestamp();
-    const password = b64(`${c.shortcode}${c.passkey}${ts}`);
+    const businessShortcode = String(c.stkBusinessShortcode || c.shortcode || '').trim();
     const msisdn = normalizeMsisdn(phone);
     if (!/^254(7|1)\d{8}$/.test(msisdn)) {
         throw new Error(`Invalid M-PESA phone number "${phone}". Use a Safaricom number like 07XXXXXXXX.`);
     }
-    // TransactionType must match the shortcode type: Paybill→CustomerPayBillOnline,
-    // Till/Buy Goods→CustomerBuyGoodsOnline. A mismatch is the usual cause of
-    // Daraja's "unresolved reason type" error.
     const txType = (c.txType || 'CustomerPayBillOnline').trim();
+    if (!['CustomerPayBillOnline', 'CustomerBuyGoodsOnline'].includes(txType)) {
+        throw new Error('M-PESA Transaction Type must be CustomerPayBillOnline for a PayBill or CustomerBuyGoodsOnline for a Till.');
+    }
+    const parsedAmount = Number(amount);
+    if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) throw new Error('M-PESA amount must be a positive whole number of Kenyan shillings.');
+    if (!/^\d+$/.test(businessShortcode)) throw new Error('M-PESA Business Shortcode must contain digits only.');
+    let callback: URL;
+    try { callback = new URL(callbackUrl); } catch { throw new Error('M-PESA callback URL must be a valid public HTTPS address.'); }
+    if (callback.protocol !== 'https:') throw new Error('M-PESA callback URL must use HTTPS.');
+
     const isBuyGoods = txType === 'CustomerBuyGoodsOnline';
-    // For Buy Goods/Till: BusinessShortCode + password use the Head Office/Store
-    // number (c.shortcode), while PartyB is the actual Till number. If no separate
-    // till number is set, fall back to the shortcode (works when they're the same).
-    const partyB = (isBuyGoods && c.tillNumber) ? c.tillNumber.trim() : c.shortcode;
-    const payload = {
-        BusinessShortCode: c.shortcode, Password: password, Timestamp: ts, TransactionType: txType,
-        Amount: Math.max(1, Math.round(amount)), PartyA: msisdn,
+    const partyB = isBuyGoods ? String(c.stkPartyB || c.tillNumber || '').trim() : businessShortcode;
+    if (isBuyGoods && !/^\d+$/.test(partyB)) throw new Error('A numeric Till Number is required for CustomerBuyGoodsOnline.');
+    const password = b64(`${businessShortcode}${c.passkey}${ts}`);
+    return {
+        BusinessShortCode: businessShortcode, Password: password, Timestamp: ts, TransactionType: txType,
+        Amount: parsedAmount, PartyA: msisdn,
         PartyB: partyB, PhoneNumber: msisdn,
         CallBackURL: callbackUrl, AccountReference: String(accountRef || 'Fees').slice(0, 12), TransactionDesc: (description || 'Fees payment').slice(0, 20),
     };
+}
+
+export async function stkPush(c: MpesaConfig, params: StkPushParams) {
+    const ts = timestamp();
+    const payload = buildStkPushPayload(c, params, ts);
+    const txType = payload.TransactionType;
     const { ok, status, data } = await daraja(c, '/mpesa/stkpush/v1/processrequest', payload);
     if (!ok || data?.ResponseCode !== '0') {
-        // Log the full Daraja response so the real cause is visible in server logs.
+        // Record only non-secret request metadata and the safe Daraja result.
         console.error('[mpesa] STK push rejected:', JSON.stringify({
-            status, response: data, sent: { shortcode: c.shortcode, txType, env: c.env, partyB: payload.PartyB, callbackUrl },
+            status, responseCode: data?.ResponseCode, responseDescription: data?.ResponseDescription || data?.errorMessage,
+            sent: { shortcode: c.shortcode, txType, env: c.env, partyB: payload.PartyB },
         }));
         const reason = data?.errorMessage || data?.ResponseDescription || `STK push failed (HTTP ${status})`;
         // Add a hint for the most common, otherwise-opaque Daraja error.
@@ -224,13 +246,16 @@ export async function stkPush(c: MpesaConfig, { phone, amount, accountRef, descr
             : '';
         throw new Error(reason + hint);
     }
+    if (!data?.MerchantRequestID || !data?.CheckoutRequestID) throw new Error('Safaricom accepted the STK request without returning its request identifiers. Check the account status before retrying.');
     return { merchantRequestId: data.MerchantRequestID as string, checkoutRequestId: data.CheckoutRequestID as string, customerMessage: data.CustomerMessage as string };
 }
 
 export async function stkQuery(c: MpesaConfig, checkoutRequestId: string) {
     const ts = timestamp();
-    const password = b64(`${c.shortcode}${c.passkey}${ts}`);
-    const { data } = await daraja(c, '/mpesa/stkpushquery/v1/query', { BusinessShortCode: c.shortcode, Password: password, Timestamp: ts, CheckoutRequestID: checkoutRequestId });
+    const businessShortcode = String(c.stkBusinessShortcode || c.shortcode).trim();
+    const password = b64(`${businessShortcode}${c.passkey}${ts}`);
+    const { ok, status, data } = await daraja(c, '/mpesa/stkpushquery/v1/query', { BusinessShortCode: businessShortcode, Password: password, Timestamp: ts, CheckoutRequestID: checkoutRequestId });
+    if (!ok) throw new Error(data?.errorMessage || data?.ResponseDescription || `STK Query failed (HTTP ${status}).`);
     return data;
 }
 

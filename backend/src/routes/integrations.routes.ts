@@ -3,7 +3,7 @@ import { getMetaDb } from '../lib/mongodb';
 import { getAccessToken, registerC2BUrls, registerPullUrl, platformCallbackBaseV1, callbackUrlProblems, isMpesaConfigured } from '../services/mpesa.service';
 import {
     listAccounts, getAccount, createAccount, updateAccount, deleteAccount, setDefaultAccount,
-    maskAccount, toConfig,
+    maskAccount, toConfig, initiateStkConfigTest, checkStkAndComplete,
 } from '../services/mpesaAccounts.service';
 
 const router = Router();
@@ -91,6 +91,37 @@ router.post('/integrations/mpesa/accounts/:id/test', async (req, res) => {
         await getAccessToken(toConfig(acc));
         res.json({ ok: true, message: 'Daraja app authentication passed. This test does not verify that the shortcode is Go-Live enabled for STK Push.' });
     } catch (e: any) { res.status(400).json({ ok: false, message: e.message }); }
+});
+
+router.post('/integrations/mpesa/accounts/:id/stk-test', async (req, res) => {
+    try {
+        const role = String(req.tenantContext?.user?.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+        if (!req.tenantDb || !['school admin', 'super admin', 'admin', 'owner'].includes(role)) {
+            return res.status(403).json({ message: 'Only a school administrator can send an STK test prompt.' });
+        }
+        const phone = String(req.body?.phone || '').trim();
+        if (!phone) return res.status(400).json({ message: 'Enter the phone number that should receive the KSh 1 test prompt.' });
+        const result = await initiateStkConfigTest(tdb(req), req.params.id, phone);
+        return res.json({ ok: true, status: 'pending', amount: 1, ...result });
+    } catch (e: any) { return res.status(400).json({ ok: false, message: e.message }); }
+});
+
+router.get('/integrations/mpesa/accounts/:id/stk-test-status', async (req, res) => {
+    try {
+        const role = String(req.tenantContext?.user?.role || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+        if (!req.tenantDb || !['school admin', 'super admin', 'admin', 'owner'].includes(role)) {
+            return res.status(403).json({ message: 'Only a school administrator can check an STK test.' });
+        }
+        const account = await getAccount(tdb(req), req.params.id);
+        if (!account) return res.status(404).json({ message: 'M-PESA account not found.' });
+        const checkoutRequestId = String(req.query.checkoutRequestId || '').trim();
+        if (!checkoutRequestId) return res.status(400).json({ message: 'checkoutRequestId is required.' });
+        const meta = getMetaDb();
+        const txn = await meta.collection('mpesa_transactions').findOne({ checkoutRequestId, tenantDbName: tdb(req).databaseName, accountId: String(account._id), purpose: 'configuration_test' });
+        if (!txn) return res.status(404).json({ message: 'STK test transaction was not found for this school.' });
+        const result = await checkStkAndComplete(tdb(req), checkoutRequestId);
+        return res.json({ ok: true, data: result });
+    } catch (e: any) { return res.status(400).json({ ok: false, message: e.message }); }
 });
 
 // Register C2B validation/confirmation URLs with Safaricom for one account.

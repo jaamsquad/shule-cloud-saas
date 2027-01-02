@@ -12,6 +12,7 @@ describe('ShuleCloud WhatsApp menu selections', () => {
         ['6', 'calendar', 'calendar'],
         ['7', 'administration', 'administration'],
         ['8', 'pay_fees', 'pay_fees'],
+        ['9', 'admission', 'admission'],
     ];
 
     for (const [number, rowId, action] of options) {

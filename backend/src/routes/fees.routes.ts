@@ -4,10 +4,10 @@ import { ObjectId, Db } from 'mongodb';
 import jwt from 'jsonwebtoken';
 import { sendEmail } from '../services/communications.service';
 import { accessibleStudentIds } from '../lib/dataScope';
-import { applyMpesaPayment, transactionStatus, platformCallbackBase, platformCallbackBaseV1, stkPush, isMpesaConfigured, pullTransactions } from '../services/mpesa.service';
+import { applyMpesaPayment, transactionStatus, platformCallbackBase, platformCallbackBaseV1, pullTransactions } from '../services/mpesa.service';
 import {
     listAccounts as listMpesaAccounts, getAccount as getMpesaAccount, getDefaultAccount as getDefaultMpesaAccount,
-    toConfig as toMpesaConfig, accountCodes, checkStkAndComplete,
+    toConfig as toMpesaConfig, accountCodes, checkStkAndComplete, initiateStkTopup,
 } from '../services/mpesaAccounts.service';
 import { applyScholarshipsToInvoice } from '../services/feeAid.service';
 import { feeStructureGuard, feeStructureConflicts, conflictMessage } from '../lib/feeStructureGuard';
@@ -351,43 +351,51 @@ router.get('/fees/till-transactions/verify-status', async (req: Request, res: Re
 router.post('/schools/:sid/payments/stk', requireRole('ADMIN'), async (req: Request, res: Response) => {
     try {
         const db = getRequestDb(req);
+        const tenantDbName = String((req as any).tenantContext?.databaseName || '');
+        if (!tenantDbName || tenantDbName !== String(db.databaseName || '')) return res.status(403).json({ message: 'School context could not be verified for this payment.' });
+
         const { invoice_id, invoiceId, studentId, phone, amount, accountId } = req.body || {};
-        const invId = invoice_id || invoiceId;
-        const amt = Number(amount) || 0;
-        if (!phone || amt <= 0) return res.status(400).json({ message: 'A phone number and a valid amount are required.' });
+        const invId = String(invoice_id || invoiceId || '').trim();
+        const amt = Number(amount);
+        if (!phone || !Number.isSafeInteger(amt) || amt <= 0) return res.status(400).json({ message: 'Enter a phone number and a positive whole KES amount.' });
 
-        // When this school has more than one M-PESA account, the cashier may pick
-        // which one the prompt is for; otherwise the default account is used.
-        const account = accountId ? await getMpesaAccount(db, String(accountId)) : await getDefaultMpesaAccount(db);
-        if (!account) return res.status(400).json({ message: 'M-PESA is not set up for this school yet (Integrations → M-PESA).' });
-        const cfg = toMpesaConfig(account);
-        if (!isMpesaConfigured(cfg)) return res.status(400).json({ message: `M-PESA account "${account.name}" is missing credentials (Integrations → M-PESA).` });
-        if (!cfg.callbackBase) return res.status(400).json({ message: 'M-PESA callback URL is not configured by the operator.' });
+        let invoice: any = null;
+        if (invId) {
+            const id: any = ObjectId.isValid(invId) ? new ObjectId(invId) : invId;
+            invoice = await db.collection('invoices').findOne({ $or: [{ _id: id }, { _id: invId }] });
+            if (!invoice) return res.status(404).json({ message: 'The selected invoice was not found in this school.' });
+        }
 
-        // Resolve the student (for account reference + records).
         let student: any = null;
-        try {
-            if (studentId && ObjectId.isValid(String(studentId))) student = await db.collection('students').findOne({ _id: new ObjectId(String(studentId)) });
-            if (!student && invId) { const inv = await db.collection('invoices').findOne({ _id: new ObjectId(String(invId)) }); if (inv?.studentId && ObjectId.isValid(String(inv.studentId))) student = await db.collection('students').findOne({ _id: new ObjectId(String(inv.studentId)) }); }
-        } catch { /* ignore */ }
-        const regNo = student?.registrationNo || student?.admNo || 'Fees';
+        if (studentId) {
+            const sid = String(studentId);
+            const id: any = ObjectId.isValid(sid) ? new ObjectId(sid) : sid;
+            student = await db.collection('students').findOne({ $or: [{ _id: id }, { _id: sid }] });
+            if (!student) return res.status(404).json({ message: 'The selected student was not found in this school.' });
+        }
+        const invoiceStudentId = String(invoice?.studentId || invoice?.student_id || '');
+        if (invoice && student && invoiceStudentId && invoiceStudentId !== String(student._id)) {
+            return res.status(400).json({ message: 'The selected invoice belongs to a different student.' });
+        }
+        if (!student && invoiceStudentId) {
+            const sid: any = ObjectId.isValid(invoiceStudentId) ? new ObjectId(invoiceStudentId) : invoiceStudentId;
+            student = await db.collection('students').findOne({ $or: [{ _id: sid }, { _id: invoiceStudentId }] });
+        }
+        if (!student) return res.status(400).json({ message: 'Select a student or an invoice linked to a student before sending an M-PESA prompt.' });
 
-        const r = await stkPush(cfg, {
-            phone, amount: amt, accountRef: regNo, description: 'School fees',
-            callbackUrl: `${platformCallbackBaseV1()}/mpesa/callback`,
+        const account = accountId ? await getMpesaAccount(db, String(accountId)) : await getDefaultMpesaAccount(db);
+        if (!account) return res.status(400).json({ message: 'M-PESA is not set up for this school yet (Integrations ? M-PESA).' });
+        const initiated = await initiateStkTopup(db, {
+            tenantDbName, studentId: String(student._id), studentName: student.studentName,
+            registrationNo: student.registrationNo || student.admNo || student.admissionNo,
+            invoiceId: invId || undefined, accountId: String(account._id),
+            phone: String(phone), amount: amt, purpose: 'fees',
+            accountRef: student.registrationNo || student.admNo || 'Fees',
         });
-        await getMetaDb().collection('mpesa_transactions').insertOne({
-            checkoutRequestId: r.checkoutRequestId, merchantRequestId: r.merchantRequestId, purpose: 'fees',
-            tenantDbName: (req as any).tenantContext?.databaseName, studentId: student ? String(student._id) : undefined,
-            studentName: student?.studentName, registrationNo: regNo, invoiceId: invId || null,
-            accountId: String(account._id),
-            amount: amt, phone, status: 'pending', applied: false, createdAt: new Date(),
-        });
-        res.json({ ok: true, checkoutRequestId: r.checkoutRequestId, message: r.customerMessage || 'Prompt sent — ask the parent to enter their M-PESA PIN.' });
+        res.json({ ok: true, checkoutRequestId: initiated.checkoutRequestId, message: initiated.message || 'Prompt sent. Ask the parent to enter their M-PESA PIN.' });
     } catch (e: any) { res.status(400).json({ message: e.message }); }
 });
 
-// Poll an STK push: returns whether the parent completed it (and applies it).
 router.get('/schools/:sid/payments/stk-status', requireRole('ADMIN'), async (req: Request, res: Response) => {
     try {
         const db = getRequestDb(req);

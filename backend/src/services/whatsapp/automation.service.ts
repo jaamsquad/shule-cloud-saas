@@ -35,6 +35,7 @@ const MENU_BODY = [
     '6. School Calendar',
     '7. Contact School Administration',
     '8. Pay School Fees with M-PESA',
+    '9. Admission',
 ].join('\n');
 const MENU = [MENU_BODY, '', 'Reply with a number to choose. You can still send ADMISSION or STAFF.', 'Reply MENU any time, or STOP to pause automated replies.'].join('\n');
 
@@ -54,6 +55,7 @@ const INTERACTIVE_MENU = {
             { id: 'calendar', title: 'School Calendar' },
             { id: 'administration', title: 'School Admin Contact', description: 'Contact School Administration' },
             { id: 'pay_fees', title: 'Pay fees by M-PESA', description: 'Request a payment prompt' },
+            { id: 'admission', title: 'Admission', description: 'Start an admission request' },
         ],
     }],
 };

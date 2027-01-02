@@ -41,17 +41,17 @@ export default function MpesaAccounts() {
     const setDefault = useMutation({
         mutationFn: async (id: string) => (await api.post(`/integrations/mpesa/accounts/${id}/set-default`)).data,
         onSuccess: () => { toast.success("Default M-PESA account updated"); refresh(); },
-        onError: (e: any) => toast.error(e.response?.data?.message || "Failed"),
+        onError: () => toast.error("Could not update the default M-PESA account."),
     });
     const toggleEnabled = useMutation({
         mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) => (await api.put(`/integrations/mpesa/accounts/${id}`, { enabled })).data,
         onSuccess: refresh,
-        onError: (e: any) => toast.error(e.response?.data?.message || "Failed"),
+        onError: () => toast.error("Could not update the M-PESA account."),
     });
     const remove = useMutation({
         mutationFn: async (id: string) => (await api.delete(`/integrations/mpesa/accounts/${id}`)).data,
         onSuccess: () => { toast.success("M-PESA account removed"); refresh(); },
-        onError: (e: any) => toast.error(e.response?.data?.message || "Failed"),
+        onError: () => toast.error("Could not remove the M-PESA account."),
     });
     const savePromptRouting = useMutation({
         mutationFn: async () => (await api.put("/integrations/mpesa/prompt-routing", promptRouting)).data,
@@ -59,7 +59,7 @@ export default function MpesaAccounts() {
             toast.success("Payment prompt accounts saved");
             qc.invalidateQueries({ queryKey: ["mpesa_prompt_routing"] });
         },
-        onError: (e: any) => toast.error(e.response?.data?.message || "Could not save prompt accounts"),
+        onError: () => toast.error("Could not save the payment prompt accounts."),
     });
 
     return (
@@ -106,7 +106,7 @@ export default function MpesaAccounts() {
                                 <select value={promptRouting[field]} onChange={e => setPromptRouting(current => ({ ...current, [field]: e.target.value }))} className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 focus:border-emerald-500 focus:outline-none">
                                     <option value="">Default M-PESA account</option>
                                     {accounts.map((account: any) => <option key={account._id} value={account._id} disabled={!account.enabled || !account.configured}>
-                                        {account.name} — {account.env} — {account.txType === "CustomerBuyGoodsOnline" ? `Till ${account.tillNumber || account.shortcode}` : `Paybill ${account.shortcode}`}{!account.enabled ? " (disabled)" : !account.configured ? " (incomplete)" : ""}
+                                        {account.name} — {account.env} — {account.txType === "CustomerBuyGoodsOnline" ? `Till ${account.stkPartyB || account.shortcode} (store ${account.stkBusinessShortcode || account.tillNumber})` : `Paybill ${account.stkBusinessShortcode || account.shortcode}`}{!account.enabled ? " (disabled)" : !account.configured ? " (incomplete)" : ""}
                                     </option>)}
                                 </select>
                             </label>
@@ -143,12 +143,51 @@ function AccountCard({ account: a, onEdit, onSetDefault, onToggle, onRemove, onC
     const [registeringPull, setRegisteringPull] = useState(false);
     const [pullNumber, setPullNumber] = useState("");
     const [showPull, setShowPull] = useState(false);
+    const [showStkTest, setShowStkTest] = useState(false);
+    const [stkTestPhone, setStkTestPhone] = useState("");
+    const [stkTestCheckoutId, setStkTestCheckoutId] = useState("");
+    const [stkTestStatus, setStkTestStatus] = useState("");
+    const [sendingStkTest, setSendingStkTest] = useState(false);
+    const [checkingStkTest, setCheckingStkTest] = useState(false);
 
     const test = async () => {
         setTesting(true);
         try { const r = await api.post(`/integrations/mpesa/accounts/${a._id}/test`); toast.success(r.data?.message || "Connected"); }
-        catch (e: any) { toast.error(e.response?.data?.message || "Connection failed"); }
+        catch { toast.error("Daraja connection failed."); }
         finally { setTesting(false); }
+    };
+    const sendStkTest = async () => {
+        if (!stkTestPhone.trim()) { toast.error("Enter the phone number that should receive the KSh 1 prompt."); return; }
+        setSendingStkTest(true);
+        try {
+            const r = await api.post(`/integrations/mpesa/accounts/${a._id}/stk-test`, { phone: stkTestPhone.trim() });
+            setStkTestCheckoutId(String(r.data?.checkoutRequestId || ""));
+            setStkTestStatus("Prompt sent. Awaiting PIN and Safaricom confirmation.");
+            toast.success("KSh 1 STK test prompt sent. Enter the PIN on the test phone to complete it.");
+        } catch { toast.error("Could not send the STK test prompt."); }
+        finally { setSendingStkTest(false); }
+    };
+    const checkStkTest = async () => {
+        if (!stkTestCheckoutId) return;
+        setCheckingStkTest(true);
+        try {
+            const r = await api.get(`/integrations/mpesa/accounts/${a._id}/stk-test-status`, { params: { checkoutRequestId: stkTestCheckoutId } });
+            const result = r.data?.data || {};
+            if (result.status === "completed") {
+                setStkTestStatus(result.receipt ? `Successful · receipt ${result.receipt}` : "Successful · Safaricom receipt is still pending");
+                toast.success(result.receipt ? `STK test successful · ${result.receipt}` : "STK test succeeded");
+            } else if (result.status === "failed") {
+                setStkTestStatus("STK test failed. Check the account settings and try again.");
+                toast.error("STK test failed.");
+            } else if (result.status === "review") {
+                setStkTestStatus("Payment needs review · contact the school administrator");
+                toast.error("STK test needs review");
+            } else {
+                setStkTestStatus("Still waiting for the customer PIN or Safaricom callback");
+                toast.info("STK test is still pending");
+            }
+        } catch { toast.error("Could not check STK test status."); }
+        finally { setCheckingStkTest(false); }
     };
     const registerC2B = async () => {
         setRegistering(true);
@@ -158,15 +197,15 @@ function AccountCard({ account: a, onEdit, onSetDefault, onToggle, onRemove, onC
             toast.success(r.data?.alreadyRegistered
                 ? `C2B URLs already registered${sc ? ` to store number ${sc}` : ""} — direct payments are being captured.`
                 : `C2B URLs registered with Safaricom${sc ? ` to store number ${sc}` : ""} — direct payments will now appear.`);
-        } catch (e: any) {
-            toast.error(e.response?.data?.message || "Registration failed", { duration: 12000 });
+        } catch {
+            toast.error("Could not register C2B URLs.");
         } finally { setRegistering(false); onChanged(); }
     };
     const registerPull = async () => {
         if (!pullNumber.trim()) { toast.error("Enter the nominated phone number from your M-PESA org portal."); return; }
         setRegisteringPull(true);
         try { const r = await api.post(`/integrations/mpesa/accounts/${a._id}/register-pull`, { nominatedNumber: pullNumber.trim() }); toast.success(r.data?.message || "Pull API registered."); setShowPull(false); }
-        catch (e: any) { toast.error(e.response?.data?.message || "Pull registration failed"); }
+        catch { toast.error("Could not register M-PESA Pull."); }
         finally { setRegisteringPull(false); onChanged(); }
     };
 
@@ -186,7 +225,7 @@ function AccountCard({ account: a, onEdit, onSetDefault, onToggle, onRemove, onC
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-100 text-gray-400 text-[9px] font-black uppercase rounded-full"><AlertTriangle className="w-2.5 h-2.5" /> Incomplete</span>
                             )}
                         </div>
-                        <p className="text-xs text-gray-500 mt-0.5">{a.txType === "CustomerBuyGoodsOnline" ? `Till ${a.tillNumber || "—"} (store ${a.shortcode || "—"})` : `Paybill ${a.shortcode || "—"}`}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">{a.txType === "CustomerBuyGoodsOnline" ? `Till ${a.stkPartyB || a.shortcode || "—"} (store ${a.stkBusinessShortcode || a.tillNumber || "—"})` : `Paybill ${a.stkBusinessShortcode || a.shortcode || "—"}`}</p>
                     </div>
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
@@ -203,12 +242,28 @@ function AccountCard({ account: a, onEdit, onSetDefault, onToggle, onRemove, onC
 
             <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-gray-50">
                 {!a.isDefault && <button onClick={onSetDefault} className="h-8 px-3 rounded-lg border border-gray-200 text-gray-600 text-xs font-bold flex items-center gap-1"><Star className="w-3.5 h-3.5" /> Make Default</button>}
-                <button onClick={test} disabled={testing} className="h-8 px-3 rounded-lg border border-gray-200 text-gray-600 text-xs font-bold flex items-center gap-1 disabled:opacity-50">{testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />} Test</button>
+                <button onClick={test} disabled={testing} className="h-8 px-3 rounded-lg border border-gray-200 text-gray-600 text-xs font-bold flex items-center gap-1 disabled:opacity-50">{testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />} Test OAuth</button>
+                <button onClick={() => setShowStkTest(v => !v)} disabled={!a.enabled} className="h-8 px-3 rounded-lg border border-indigo-200 text-indigo-700 text-xs font-bold flex items-center gap-1 disabled:opacity-50"><Smartphone className="w-3.5 h-3.5" /> Test STK</button>
                 <button onClick={registerC2B} disabled={registering} className="h-8 px-3 rounded-lg bg-[#00A651] hover:bg-[#008f46] text-white text-xs font-bold flex items-center gap-1 disabled:opacity-50">{registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Register C2B URLs</button>
+                <span className={`text-[11px] font-bold ${a.registered ? "text-emerald-600" : "text-gray-400"}`}>C2B {a.registered ? "registered" : "not registered"}</span>
                 {a.registered && <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600"><CheckCircle2 className="w-3.5 h-3.5" /> registered to {a.registeredShortCode || "—"}</span>}
                 <button onClick={() => setShowPull(v => !v)} className="h-8 px-3 rounded-lg border border-gray-200 text-gray-600 text-xs font-bold flex items-center gap-1"><DownloadCloud className="w-3.5 h-3.5" /> Pull API</button>
                 {a.pullRegistered && <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600"><CheckCircle2 className="w-3.5 h-3.5" /> Pull registered</span>}
             </div>
+            {showStkTest && (
+                <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <input value={stkTestPhone} onChange={e => setStkTestPhone(e.target.value)} placeholder="Test phone e.g. 0712345678" className="h-9 w-56 rounded-lg border border-gray-200 bg-white px-3 text-sm" />
+                        <button onClick={sendStkTest} disabled={sendingStkTest || !a.configured} className="h-9 rounded-lg bg-indigo-600 px-3 text-xs font-bold text-white disabled:opacity-50">
+                            {sendingStkTest ? "Sending…" : "Send KSh 1 prompt"}
+                        </button>
+                        {stkTestCheckoutId && <button onClick={checkStkTest} disabled={checkingStkTest} className="h-9 rounded-lg border border-indigo-200 bg-white px-3 text-xs font-bold text-indigo-700 disabled:opacity-50">{checkingStkTest ? "Checking…" : "Check result"}</button>}
+                        <button onClick={() => { setShowStkTest(false); setStkTestStatus(""); setStkTestCheckoutId(""); }} className="h-8 w-8 rounded-lg text-gray-500"><X className="mx-auto h-4 w-4" /></button>
+                    </div>
+                    <p className="mt-2 text-[11px] text-indigo-800">This sends a real KSh 1 M-PESA prompt. The test is successful only after Safaricom confirms it; a charge occurs if the recipient enters their PIN.</p>
+                    {stkTestStatus && <p className="mt-2 text-xs font-bold text-gray-700">{stkTestStatus}</p>}
+                </div>
+            )}
             {showPull && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 bg-gray-50 rounded-xl p-3">
                     <input value={pullNumber} onChange={e => setPullNumber(e.target.value)} placeholder="Nominated phone e.g. 0712345678" className="h-9 px-3 border border-gray-200 rounded-xl text-sm w-56" />
@@ -226,18 +281,29 @@ const LABEL = "block text-[11px] font-bold text-gray-500 mb-1";
 function AccountForm({ id, account, onClose, onSaved }: { id: string | null; account: any; onClose: () => void; onSaved: () => void }) {
     const [form, setForm] = useState<any>(account ? {
         name: account.name, env: account.env, shortcode: account.shortcode, tillNumber: account.tillNumber,
+        stkBusinessShortcode: account.stkBusinessShortcode || account.shortcode,
+        stkPartyB: account.stkPartyB || account.shortcode,
         txType: account.txType, initiator: account.initiator, enabled: account.enabled,
-    } : { env: "sandbox", txType: "CustomerPayBillOnline", enabled: true });
+    } : { env: "sandbox", txType: "CustomerPayBillOnline", stkBusinessShortcode: "", stkPartyB: "", enabled: true });
     const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 
     const save = useMutation({
         mutationFn: async () => {
             const payload: any = { ...form };
+            // Keep legacy account fields in their existing C2B meaning while
+            // sending explicit STK BusinessShortCode and PartyB fields.
+            if (form.txType === "CustomerBuyGoodsOnline") {
+                payload.shortcode = form.stkPartyB;
+                payload.tillNumber = form.stkBusinessShortcode;
+            } else {
+                payload.shortcode = form.stkBusinessShortcode;
+                payload.tillNumber = "";
+            }
             ["consumerKey", "consumerSecret", "passkey", "c2bConsumerKey", "c2bConsumerSecret", "securityCredential"].forEach(k => { if (!form[k]) delete payload[k]; });
             return id ? api.put(`/integrations/mpesa/accounts/${id}`, payload) : api.post("/integrations/mpesa/accounts", payload);
         },
         onSuccess: () => { toast.success(id ? "Account updated" : "Account added"); onSaved(); },
-        onError: (e: any) => toast.error(e.response?.data?.message || "Save failed"),
+        onError: () => toast.error("Could not save the M-PESA account."),
     });
 
     const secretField = (k: string, label: string, isSet: boolean) => (
@@ -278,17 +344,17 @@ function AccountForm({ id, account, onClose, onSaved }: { id: string | null; acc
                             </select>
                         </div>
                         <div>
-                            <label className={LABEL}>{form.txType === "CustomerBuyGoodsOnline" ? "Till Number" : "Business Shortcode (Paybill)"}</label>
-                            <input value={form.shortcode || ""} onChange={e => set("shortcode", e.target.value)} placeholder={form.txType === "CustomerBuyGoodsOnline" ? "e.g. 5678901" : "e.g. 174379"} className={FIELD} />
+                            <label className={LABEL}>{form.txType === "CustomerBuyGoodsOnline" ? "Business Shortcode (Store / Head Office)" : "Business Shortcode (Paybill)"}</label>
+                            <input value={form.stkBusinessShortcode || ""} onChange={e => set("stkBusinessShortcode", e.target.value)} placeholder={form.txType === "CustomerBuyGoodsOnline" ? "Store / head-office number" : "e.g. 174379"} className={FIELD} />
                             {form.txType === "CustomerBuyGoodsOnline" && (
-                                <p className="text-[11px] text-gray-400 mt-1">The number customers dial on "Lipa na M-PESA → Buy Goods" (what Safaricom calls your <em>BusinessShortCode</em>).</p>
+                                <p className="text-[11px] text-gray-400 mt-1">Safaricom's merchant store/head-office shortcode. This is used for BusinessShortCode and the STK password.</p>
                             )}
                         </div>
                         {form.txType === "CustomerBuyGoodsOnline" && (
                             <div>
-                                <label className={LABEL}>Store Number <span className="font-normal text-gray-400">· optional</span></label>
-                                <input value={form.tillNumber || ""} onChange={e => set("tillNumber", e.target.value)} placeholder="leave blank for single-till" className={FIELD} />
-                                <p className="text-[11px] text-gray-400 mt-1">Only if Safaricom gave you a separate store/head-office number for a multi-till merchant. Leave blank otherwise.</p>
+                                <label className={LABEL}>Till Number (Party B)</label>
+                                <input value={form.stkPartyB || ""} onChange={e => set("stkPartyB", e.target.value)} placeholder="e.g. 5678901" className={FIELD} />
+                                <p className="text-[11px] text-gray-400 mt-1">The actual Buy Goods Till that receives the payment. It can differ from the Business Shortcode above.</p>
                             </div>
                         )}
                         {secretField("consumerKey", "Consumer Key", !!account?.consumerKeyMask)}

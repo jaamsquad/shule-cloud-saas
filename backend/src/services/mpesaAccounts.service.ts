@@ -1,10 +1,13 @@
 import { Db, ObjectId } from 'mongodb';
 import { getMetaDb } from '../lib/mongodb';
+import { encrypt, decrypt } from '../lib/crypto';
 import {
     MpesaConfig, isMpesaConfigured, platformCallbackBase, platformCallbackBaseV1,
-    stkPush, stkQuery, applyMpesaPayment, stkResultMessage,
+    stkPush, stkQuery, normalizeMsisdn,
 } from './mpesa.service';
 import { creditWallet } from './wallet.service';
+import { classifyStkQuery } from './mpesaStkSafety.service';
+import { completeStkPayment, failStkPayment } from './mpesaStkCompletion.service';
 
 // ─── M-PESA — multiple accounts per school ──────────────────────────────────────
 // A school can register more than one Paybill/Till (e.g. one for tuition, one for
@@ -16,6 +19,51 @@ import { creditWallet } from './wallet.service';
 const baseFor = (env: string) => env === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 const trim = (v: any) => String(v || '').trim();
 const COLLECTION = 'mpesa_accounts';
+const SECRET_PREFIX = 'shulecloud-mpesa:v1:';
+const SECRET_FIELDS = ['consumerKey', 'consumerSecret', 'passkey', 'c2bConsumerKey', 'c2bConsumerSecret', 'securityCredential'] as const;
+
+function assertSecretEncryptionKey() {
+    const key = process.env.ENCRYPTION_KEY || '';
+    if (Buffer.byteLength(key, 'utf8') !== 32) {
+        throw new Error('M-PESA credential storage is unavailable. Configure a private 32-byte ENCRYPTION_KEY on the server, then save the account again.');
+    }
+}
+
+function sealSecret(value: any): string {
+    const raw = trim(value);
+    if (!raw) return raw;
+    assertSecretEncryptionKey();
+    return SECRET_PREFIX + encrypt(raw);
+}
+
+function openSecret(value: any): string {
+    const raw = trim(value);
+    if (!raw.startsWith(SECRET_PREFIX)) return raw; // Existing plaintext accounts remain readable during migration.
+    assertSecretEncryptionKey();
+    try { return decrypt(raw.slice(SECRET_PREFIX.length)); }
+    catch { throw new Error('Could not decrypt this school M-PESA account. Confirm the server ENCRYPTION_KEY matches the key used when the credentials were saved.'); }
+}
+
+function hydrateAccount<T extends Record<string, any>>(account: T): T {
+    const hydrated: any = { ...account };
+    for (const field of SECRET_FIELDS) hydrated[field] = openSecret(account[field]);
+    return hydrated;
+}
+
+async function loadAndMigrateAccount(db: Db, account: MpesaAccount): Promise<MpesaAccount> {
+    const updates: Record<string, string> = {};
+    const keyConfigured = Buffer.byteLength(process.env.ENCRYPTION_KEY || '', 'utf8') === 32;
+    if (keyConfigured) {
+        for (const field of SECRET_FIELDS) {
+            const value = trim((account as any)[field]);
+            if (value && !value.startsWith(SECRET_PREFIX)) updates[field] = sealSecret(value);
+        }
+    }
+    if (Object.keys(updates).length) {
+        await db.collection(COLLECTION).updateOne({ _id: account._id }, { $set: updates });
+    }
+    return hydrateAccount({ ...account, ...updates });
+}
 
 export interface MpesaAccount {
     _id: ObjectId;
@@ -23,6 +71,8 @@ export interface MpesaAccount {
     env: 'sandbox' | 'production';
     shortcode: string;
     tillNumber?: string;
+    stkBusinessShortcode?: string;
+    stkPartyB?: string;
     passkey: string;
     txType: string;
     consumerKey: string;
@@ -46,11 +96,15 @@ export interface MpesaAccount {
 /** Build the Daraja-ready config for one account. */
 export function toConfig(a: MpesaAccount): MpesaConfig {
     const env = (a.env === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production';
+    const txType = trim(a.txType) || 'CustomerPayBillOnline';
+    const isTill = txType === 'CustomerBuyGoodsOnline';
     return {
         env, base: baseFor(env),
         key: trim(a.consumerKey), secret: trim(a.consumerSecret),
         shortcode: trim(a.shortcode), tillNumber: trim(a.tillNumber),
-        passkey: trim(a.passkey), txType: trim(a.txType) || 'CustomerPayBillOnline',
+        stkBusinessShortcode: trim(a.stkBusinessShortcode) || (isTill ? trim(a.tillNumber) || trim(a.shortcode) : trim(a.shortcode)),
+        stkPartyB: trim(a.stkPartyB) || (isTill ? trim(a.shortcode) : trim(a.tillNumber) || trim(a.shortcode)),
+        passkey: trim(a.passkey), txType,
         initiator: trim(a.initiator), securityCredential: trim(a.securityCredential),
         callbackBase: platformCallbackBase(), enabled: a.enabled !== false,
         c2bKey: trim(a.c2bConsumerKey), c2bSecret: trim(a.c2bConsumerSecret),
@@ -58,12 +112,15 @@ export function toConfig(a: MpesaAccount): MpesaConfig {
 }
 
 export async function listAccounts(db: Db): Promise<MpesaAccount[]> {
-    return db.collection<MpesaAccount>(COLLECTION).find({}).sort({ createdAt: 1 }).toArray();
+    const rows = await db.collection<MpesaAccount>(COLLECTION).find({}).sort({ createdAt: 1 }).toArray();
+    return Promise.all(rows.map(row => loadAndMigrateAccount(db, row)));
 }
 
 export async function getAccount(db: Db, id: string): Promise<MpesaAccount | null> {
-    try { return await db.collection<MpesaAccount>(COLLECTION).findOne({ _id: new ObjectId(id) }); }
-    catch { return null; }
+    let objectId: ObjectId;
+    try { objectId = new ObjectId(id); } catch { return null; }
+    const account = await db.collection<MpesaAccount>(COLLECTION).findOne({ _id: objectId });
+    return account ? loadAndMigrateAccount(db, account) : null;
 }
 
 /** The account used when nothing explicitly picks one. */
@@ -94,28 +151,30 @@ export async function createAccount(db: Db, body: any): Promise<MpesaAccount> {
         name: trim(body.name) || `M-PESA Account ${existing.length + 1}`,
         env: body.env === 'production' ? 'production' : 'sandbox',
         shortcode: trim(body.shortcode), tillNumber: trim(body.tillNumber),
-        passkey: trim(body.passkey), txType: trim(body.txType) || 'CustomerPayBillOnline',
-        consumerKey: trim(body.consumerKey), consumerSecret: trim(body.consumerSecret),
-        c2bConsumerKey: trim(body.c2bConsumerKey), c2bConsumerSecret: trim(body.c2bConsumerSecret),
-        initiator: trim(body.initiator), securityCredential: trim(body.securityCredential),
+        stkBusinessShortcode: trim(body.stkBusinessShortcode), stkPartyB: trim(body.stkPartyB),
+        passkey: sealSecret(body.passkey), txType: trim(body.txType) || 'CustomerPayBillOnline',
+        consumerKey: sealSecret(body.consumerKey), consumerSecret: sealSecret(body.consumerSecret),
+        c2bConsumerKey: sealSecret(body.c2bConsumerKey), c2bConsumerSecret: sealSecret(body.c2bConsumerSecret),
+        initiator: trim(body.initiator), securityCredential: sealSecret(body.securityCredential),
         enabled: body.enabled !== false,
         isDefault: !existing.length || !!body.isDefault,   // the first account is always the default
         createdAt: now, updatedAt: now,
     };
     const r = await db.collection(COLLECTION).insertOne(doc);
     if (doc.isDefault) await db.collection(COLLECTION).updateMany({ _id: { $ne: r.insertedId } }, { $set: { isDefault: false } });
-    return { ...doc, _id: r.insertedId };
+    return hydrateAccount({ ...doc, _id: r.insertedId });
 }
 
 export async function updateAccount(db: Db, id: string, body: any): Promise<MpesaAccount | null> {
     const oid = new ObjectId(id);
     const $set: any = { updatedAt: new Date() };
-    ['name', 'env', 'shortcode', 'tillNumber', 'passkey', 'txType', 'initiator'].forEach(k => { if (body[k] !== undefined) $set[k] = typeof body[k] === 'string' ? trim(body[k]) : body[k]; });
+    ['name', 'env', 'shortcode', 'tillNumber', 'stkBusinessShortcode', 'stkPartyB', 'txType', 'initiator'].forEach(k => { if (body[k] !== undefined) $set[k] = typeof body[k] === 'string' ? trim(body[k]) : body[k]; });
     if (body.enabled !== undefined) $set.enabled = !!body.enabled;
     // Secrets: only overwrite when a non-empty value is provided (avoid wiping on save).
     ['consumerKey', 'consumerSecret', 'c2bConsumerKey', 'c2bConsumerSecret', 'securityCredential'].forEach(k => {
-        if (typeof body[k] === 'string' && body[k].trim()) $set[k] = body[k].trim();
+        if (typeof body[k] === 'string' && body[k].trim()) $set[k] = sealSecret(body[k]);
     });
+    if (typeof body.passkey === 'string' && body.passkey.trim()) $set.passkey = sealSecret(body.passkey);
     await db.collection(COLLECTION).updateOne({ _id: oid }, { $set });
     if (body.isDefault) await setDefaultAccount(db, id);
     return getAccount(db, id);
@@ -156,6 +215,7 @@ const last4 = (s?: string) => (s ? `••••${String(s).slice(-4)}` : '');
 export function maskAccount(a: MpesaAccount) {
     return {
         _id: String(a._id), name: a.name, env: a.env, shortcode: a.shortcode, tillNumber: a.tillNumber || '',
+        stkBusinessShortcode: toConfig(a).stkBusinessShortcode || '', stkPartyB: toConfig(a).stkPartyB || '',
         txType: a.txType, initiator: a.initiator || '', enabled: a.enabled !== false, isDefault: !!a.isDefault,
         consumerKeyMask: last4(a.consumerKey), consumerSecretSet: !!a.consumerSecret, passkeySet: !!a.passkey,
         c2bConsumerKeyMask: last4(a.c2bConsumerKey), c2bConsumerSecretSet: !!a.c2bConsumerSecret,
@@ -180,6 +240,32 @@ export function accountCodes(a: MpesaAccount): string[] {
 // account's Daraja app that the push was sent from.
 
 export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; studentId: string; phone: string; amount: number; purpose?: 'wallet' | 'fees'; accountRef?: string; studentName?: string; registrationNo?: string; invoiceId?: string; accountId?: string; channel?: MpesaPromptChannel; whatsapp?: { chatPhone: string; schoolId: string; provider?: string | null; accountId?: string | null; chatJid?: string | null; chatJidAlt?: string | null } }) {
+    if (opts.tenantDbName && String(opts.tenantDbName) !== String(db.databaseName || '')) throw new Error('M-PESA transaction school did not match the active school.');
+    const tenantDbName = String(db.databaseName || '');
+    if (!tenantDbName) throw new Error('School database could not be verified for this M-PESA request.');
+    const amount = Number(opts.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Enter a positive whole KES amount.');
+    const studentId = String(opts.studentId || '').trim();
+    let studentObjectId: ObjectId | null = null;
+    try { studentObjectId = new ObjectId(studentId); } catch { /* query legacy string IDs below */ }
+        const student = await db.collection<any>('students').findOne({ $or: [{ _id: studentObjectId || studentId }, { _id: studentId }] });
+    if (!student) throw new Error('The selected student could not be verified in this school.');
+
+    if (opts.invoiceId) {
+        let invoiceId: ObjectId | string = opts.invoiceId;
+        try { invoiceId = new ObjectId(opts.invoiceId); } catch { /* legacy string invoice ID */ }
+        const invoice = await db.collection<any>('invoices').findOne({ $or: [{ _id: invoiceId }, { _id: opts.invoiceId }] });
+        if (!invoice) throw new Error('The selected invoice could not be found in this school.');
+        const invoiceStudentId = String(invoice.studentId || invoice.student_id || '');
+        if (invoiceStudentId && invoiceStudentId !== studentId) throw new Error('The selected invoice belongs to a different student.');
+        const total = Number(invoice.total_due ?? invoice.amount ?? invoice.totalAmount);
+        const paid = Number(invoice.paid_amount ?? invoice.amount_paid ?? invoice.amountPaid ?? 0);
+        const balance = Number.isFinite(Number(invoice.balance)) ? Math.max(0, Number(invoice.balance))
+            : Number.isFinite(total) && total > 0 ? Math.max(0, total - (Number.isFinite(paid) ? paid : 0)) : null;
+        if (balance !== null && amount > balance) throw new Error(`Amount is higher than the invoice balance of KES ${balance.toLocaleString('en-KE')}.`);
+        if (balance === 0) throw new Error('This invoice has no outstanding balance.');
+    }
+
     const account = opts.channel
         ? await getPromptAccount(db, opts.channel)
         : opts.accountId ? await getAccount(db, opts.accountId) : await getDefaultAccount(db);
@@ -189,16 +275,23 @@ export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; stu
     if (!isMpesaConfigured(cfg)) throw new Error('M-PESA is not configured for this school.');
     if (!cfg.callbackBase) throw new Error('M-PESA callback URL is not configured.');
     const purpose = opts.purpose || 'wallet';
+    const phone = normalizeMsisdn(opts.phone);
+    const recent = await getMetaDb().collection('mpesa_transactions').findOne({
+        tenantDbName, studentId, phone, amount, purpose,
+        status: { $in: ['pending', 'initiated', 'processing'] },
+        createdAt: { $gte: new Date(Date.now() - 45_000) },
+    });
+    if (recent?.checkoutRequestId) return { checkoutRequestId: recent.checkoutRequestId, message: 'An M-PESA prompt for this amount is already pending.' };
     const r = await stkPush(cfg, {
-        phone: opts.phone, amount: Number(opts.amount),
+        phone, amount,
         accountRef: opts.accountRef || opts.registrationNo || 'Wallet',
         description: purpose === 'wallet' ? 'Wallet top-up' : 'School fees',
         callbackUrl: `${platformCallbackBaseV1()}/mpesa/callback`,
     });
     await getMetaDb().collection('mpesa_transactions').insertOne({
         checkoutRequestId: r.checkoutRequestId, merchantRequestId: r.merchantRequestId, purpose,
-        tenantDbName: opts.tenantDbName, studentId: opts.studentId, studentName: opts.studentName,
-        registrationNo: opts.registrationNo, invoiceId: opts.invoiceId || null, amount: Number(opts.amount), phone: opts.phone,
+        tenantDbName, studentId, studentName: opts.studentName || student.studentName,
+        registrationNo: opts.registrationNo || student.registrationNo || student.admNo, invoiceId: opts.invoiceId || null, amount, phone,
         accountId: String(account._id),
         ...(opts.whatsapp ? {
             whatsappSource: true,
@@ -209,58 +302,93 @@ export async function initiateStkTopup(db: Db, opts: { tenantDbName: string; stu
             whatsappChatJid: opts.whatsapp.chatJid || null,
             whatsappChatJidAlt: opts.whatsapp.chatJidAlt || null,
         } : {}),
-        status: 'pending', applied: false, createdAt: new Date(),
+        status: 'pending', applied: false, queryCount: 0, createdAt: new Date(),
     });
     return { checkoutRequestId: r.checkoutRequestId, message: r.customerMessage || 'Enter your M-PESA PIN on the phone to complete.' };
+}
+
+export async function initiateStkConfigTest(db: Db, accountId: string, rawPhone: string) {
+    if (!db.databaseName) throw new Error('School database could not be verified for this M-PESA test.');
+    const phone = normalizeMsisdn(rawPhone);
+    const account = await getAccount(db, accountId);
+    if (!account) throw new Error('M-PESA account not found for this school.');
+    if (account.enabled === false) throw new Error('Enable this M-PESA account before running an STK test.');
+    const cfg = toConfig(account);
+    if (!isMpesaConfigured(cfg)) throw new Error('This M-PESA account is missing its Consumer Key, Consumer Secret, Business Shortcode, or Passkey.');
+    const callbackBase = platformCallbackBaseV1();
+    if (!callbackBase) throw new Error('The platform M-PESA callback URL is not configured.');
+    const recent = await getMetaDb().collection('mpesa_transactions').findOne({
+        tenantDbName: db.databaseName, accountId: String(account._id), phone, purpose: 'configuration_test',
+        status: { $in: ['pending', 'initiated', 'processing'] }, createdAt: { $gte: new Date(Date.now() - 60_000) },
+    });
+    if (recent?.checkoutRequestId) return { checkoutRequestId: recent.checkoutRequestId, message: 'An STK test prompt is already pending for this number.' };
+
+    const result = await stkPush(cfg, {
+        phone, amount: 1, accountRef: 'SCHTEST', description: 'ShuleCloud STK test',
+        callbackUrl: `${callbackBase}/mpesa/callback`,
+    });
+    await getMetaDb().collection('mpesa_transactions').insertOne({
+        checkoutRequestId: result.checkoutRequestId, merchantRequestId: result.merchantRequestId,
+        purpose: 'configuration_test', tenantDbName: db.databaseName, accountId: String(account._id),
+        amount: 1, phone, status: 'pending', applied: false, queryCount: 0, createdAt: new Date(),
+    });
+    return { checkoutRequestId: result.checkoutRequestId, message: result.customerMessage || 'KSh 1 STK test prompt sent. Enter the PIN to complete the test.' };
 }
 
 export async function checkStkAndComplete(db: Db, checkoutRequestId: string) {
     const meta = getMetaDb();
     const txn = await meta.collection('mpesa_transactions').findOne({ checkoutRequestId });
     if (!txn) return { status: 'unknown' as const };
-    if (txn.status === 'completed') return { status: 'completed' as const, receipt: txn.mpesaReceipt };
+    if (!txn.tenantDbName || String(txn.tenantDbName) !== String(db.databaseName || '')) return { status: 'unknown' as const };
+    if (txn.status === 'completed') return { status: 'completed' as const, receipt: txn.mpesaReceipt || null, receiptPending: !!txn.receiptPending };
     if (txn.status === 'failed') return { status: 'failed' as const, message: txn.resultDesc };
+    if (txn.status === 'review') return { status: 'review' as const };
+    if (txn.status === 'verification_pending') return { status: 'verification_pending' as const, message: 'Safaricom has not confirmed the result yet. Do not send another prompt; the callback can still update this payment.' };
+    const tries = Number(txn.queryCount || 0);
+    if (tries >= 30) {
+        await meta.collection('mpesa_transactions').updateOne(
+            { _id: txn._id, applied: { $ne: true }, status: { $in: ['pending', 'initiated'] } },
+            { $set: { status: 'verification_pending', resultDesc: 'Safaricom did not return a terminal STK Query result within the retry limit.' } },
+        );
+        return { status: 'verification_pending' as const, message: 'Safaricom has not confirmed the result yet. Do not send another prompt; the callback can still update this payment.' };
+    }
+    const now = Date.now();
+    if (txn.status === 'processing' && now - new Date(txn.completionStartedAt || 0).getTime() < 120_000) return { status: 'pending' as const };
+    if (txn.status === 'processing') {
+        await meta.collection('mpesa_transactions').updateOne(
+            { _id: txn._id, status: 'processing', applied: { $ne: true } }, { $set: { status: 'pending' } },
+        );
+    }
+    const lastQuery = txn.lastQueriedAt ? new Date(txn.lastQueriedAt).getTime() : 0;
+    if (lastQuery && now - lastQuery < 10_000) return { status: 'pending' as const };
     try {
-        const account = txn.accountId ? await getAccount(db, txn.accountId) : await getDefaultAccount(db);
-        if (!account) return { status: 'pending' as const };
+        const account = txn.accountId ? await getAccount(db, String(txn.accountId)) : await getDefaultAccount(db);
+        if (!account || (txn.accountId && String(account._id) !== String(txn.accountId))) return { status: 'pending' as const };
         const cfg = toConfig(account);
-        const q: any = await stkQuery(cfg, checkoutRequestId);
-        const code = Number(q.ResultCode);
-        console.log('[mpesa] STK query result:', JSON.stringify({ id: checkoutRequestId, ResultCode: q.ResultCode, ResultDesc: q.ResultDesc, errorMessage: q.errorMessage }));
-        if (code === 0) {
-            // The query confirms success but doesn't carry the receipt — that comes
-            // from the callback (stored as mpesaReceipt). Re-read to pick it up.
-            const fresh = await meta.collection('mpesa_transactions').findOne({ _id: txn._id });
-            const receipt = fresh?.mpesaReceipt || txn.mpesaReceipt || null;
-            const upd = await meta.collection('mpesa_transactions').updateOne(
-                { _id: txn._id, applied: { $ne: true } },
-                { $set: { status: 'completed', applied: true, resultDesc: q.ResultDesc, completedAt: new Date() } },
-            );
-            if (upd.modifiedCount > 0) {
-                const ref = receipt || checkoutRequestId;
-                if (txn.purpose === 'wallet') await creditWallet(db, txn.studentId, txn.amount, { source: 'M-PESA', reference: ref, by: 'mpesa' });
-                else await applyMpesaPayment(db, { studentId: txn.studentId, studentName: txn.studentName, registrationNo: txn.registrationNo, invoiceId: txn.invoiceId, amount: txn.amount, receipt: ref });
-                if (txn.whatsappSource) {
-                    const { notifyWhatsAppPaymentResult } = await import('./whatsapp/automation.service');
-                    await notifyWhatsAppPaymentResult(db, txn, { status: 'completed', receipt });
-                }
-            }
-            return { status: 'completed' as const, receipt };
+        const queryClaim = await meta.collection('mpesa_transactions').updateOne(
+            { _id: txn._id, applied: { $ne: true }, $and: [
+                { $or: [{ status: { $in: ['pending', 'initiated'] } }, { status: 'processing', completionStartedAt: { $lte: new Date(now - 120_000) } }] },
+                { $or: [{ queryCount: { $exists: false } }, { queryCount: { $lt: 30 } }] },
+                { $or: [{ lastQueriedAt: { $exists: false } }, { lastQueriedAt: { $lte: new Date(now - 10_000) } }] },
+            ] },
+            { $set: { lastQueriedAt: new Date(now) }, $inc: { queryCount: 1 } },
+        );
+        if (!queryClaim.modifiedCount) return { status: 'pending' as const };
+        const result: any = await stkQuery(cfg, checkoutRequestId);
+        const classification = classifyStkQuery(result);
+        if (classification === 'success') {
+            return completeStkPayment(checkoutRequestId, {
+                source: 'query', tenantDbName: db.databaseName, amount: result?.Amount,
+                receipt: result?.MpesaReceiptNumber, resultCode: result?.ResultCode, resultDesc: result?.ResultDesc,
+            });
         }
-        // Daraja STK-query codes that mean "still being processed" — NOT a failure.
-        // The success/failure is then confirmed by the callback (or a later query).
-        // 1037 = no PIN entered yet / timeout pending; 1032 here can also appear
-        // transiently. Anything in the 500.001.1001 family is "processing".
-        const stillProcessing = code === 1037 || /processing|being processed|500\.001\.1001/i.test(String(q.ResultDesc || q.errorMessage || ''));
-        if (!isNaN(code) && code !== 0 && !stillProcessing) {
-            const msg = stkResultMessage(code, q.ResultDesc);
-            await meta.collection('mpesa_transactions').updateOne({ _id: txn._id }, { $set: { status: 'failed', resultDesc: msg } });
-            if (txn.whatsappSource) {
-                const { notifyWhatsAppPaymentResult } = await import('./whatsapp/automation.service');
-                await notifyWhatsAppPaymentResult(db, txn, { status: 'failed', message: msg });
-            }
-            return { status: 'failed' as const, message: msg };
+        if (classification === 'failed') {
+            return failStkPayment(checkoutRequestId, { tenantDbName: db.databaseName, resultCode: result?.ResultCode, resultDesc: result?.ResultDesc });
         }
-    } catch { /* query failed transiently — treat as still pending */ }
+    } catch (error: any) {
+        await meta.collection('mpesa_transactions').updateOne(
+            { _id: txn._id }, { $set: { lastQueryError: String(error?.message || 'query failed').slice(0, 180) } },
+        ).catch(() => undefined);
+    }
     return { status: 'pending' as const };
 }
