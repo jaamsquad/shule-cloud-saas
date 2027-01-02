@@ -1,13 +1,10 @@
 import { useState } from "react";
-import {
-    Search, Save, AlertCircle, Loader2, Home, Users, CheckCircle,
-    XCircle, ChevronDown, ArrowLeft, Calculator, Lock, Send, Check
-} from "lucide-react";
+import { Search, Save, AlertCircle, Loader2, Users, Lock, Send } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useGrading, type Grading } from "@/lib/grading";
 import { toast } from "sonner";
-import { motion } from "framer-motion";
+import { PageTitle, PanelCard } from "../../../../../portals/PortalShell";
 
 // Approval-batch status → badge colours (mirrors the HOD Marks Approval tab).
 const BATCH_BADGE: Record<string, string> = {
@@ -301,282 +298,224 @@ export default function ExamMarks() {
     const filtered = entries.filter(e => (e.studentName || "").toLowerCase().includes(search.toLowerCase()) || (e.admNo || "").toLowerCase().includes(search.toLowerCase()));
 
     const setupReady = selectedExam && selectedClass && selectedSubject && (subjectPapers.length === 0 || selectedPaper);
+    const classSubjectPairs = classes.flatMap((classItem: any) => subjects.map((subjectItem: any) => ({
+        value: `${classItem._id}::${subjectItem._id}`,
+        classItem,
+        subjectItem,
+    })));
+    const selectedClassSubject = selectedClass && selectedSubject ? `${selectedClass._id}::${selectedSubject._id}` : "";
 
     return (
-        <div className="flex-1 bg-[#f3f4f6] min-h-screen flex flex-col overflow-y-auto pb-20">
-            <div className="w-full bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between shadow-sm sticky top-0 z-10">
-                <div className="flex items-center gap-2 text-sm">
-                    <Home className="w-4 h-4 text-[#5C67F2]" />
-                    <span className="text-gray-300">/</span>
-                    <span className="font-bold text-gray-600">Exams</span>
-                    <span className="text-gray-300">/</span>
-                    <span className="font-black text-[#5C67F2]">Add / Update Exam Marks</span>
-                </div>
-                {setupReady && (
-                    <div className="flex items-center gap-2">
-                        {status && (
-                            <span className={`text-[10px] font-black px-2.5 py-1 rounded-full uppercase ${BATCH_BADGE[status] || "bg-slate-100 text-slate-500"}`}>{status}</span>
-                        )}
-                        <button onClick={handleSave} disabled={saveMutation.isPending || isLockedStatus} title={isLockedStatus ? "Locked by HOD — ask them to unlock to edit" : ""} className="flex items-center gap-2 px-6 py-2 bg-[#5C67F2] hover:bg-[#4a54c4] text-white rounded-full font-black text-xs tracking-widest uppercase shadow-md shadow-indigo-100 transition-all disabled:opacity-60">
-                            {saveMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving…</> : isLockedStatus ? <><Lock className="w-3.5 h-3.5" /> Locked</> : <><Save className="w-3.5 h-3.5" /> Save All Marks</>}
-                        </button>
-                        {!isLockedStatus && status !== "Submitted" && (
-                            <button onClick={() => submitMutation.mutate()} disabled={submitMutation.isPending} className="flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full font-black text-xs tracking-widest uppercase shadow-md transition-all disabled:opacity-60">
-                                {submitMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Submit for Approval
-                            </button>
-                        )}
-                    </div>
-                )}
-            </div>
-
-            <div className="flex-1 px-8 py-8 w-full max-w-7xl mx-auto">
-                <h1 className="text-2xl font-black text-slate-800 tracking-tight mb-2">Add / Update Exam Marks</h1>
-                <p className="text-slate-400 text-sm font-medium mb-4">Select exam, class, and subject to enter or update student marks.</p>
+        <div className="flex-1 min-w-0 min-h-screen bg-[#eef2f6] pb-16">
+            <main className="w-full max-w-7xl mx-auto p-4 sm:p-6">
+                <PageTitle title="Exam Marks Entry" />
                 {marksWindow?.restricted && (
-                    <div className="mb-8 flex items-start gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3 text-sm text-indigo-900">
-                        <Lock className="w-4 h-4 mt-0.5 flex-shrink-0 text-indigo-500" />
-                        <span>Marks entry is open for <b>{marksWindow.label}</b> exams only. Earlier exams are managed by the school administrator.</span>
+                    <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+                        <Lock className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                        <span>You can record marks for <b>{marksWindow.label}</b> exams. Earlier exams are managed by the school administrator.</span>
                     </div>
                 )}
 
-                {/* Filters */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-                    {/* Exam */}
-                    <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Select Exam</label>
-                        <div className="relative">
-                            <select
-                                value={selectedExam?._id || ""}
-                                onChange={e => setSelectedExam(exams.find((o: any) => o._id === e.target.value) || null)}
-                                className="w-full h-12 pl-4 pr-10 border border-gray-200 rounded-2xl text-sm font-bold text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2] appearance-none"
-                            >
-                                <option value="">— Select Exam —</option>
+                <PanelCard title="Select Exam, Class & Subject">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label className="block text-xs font-bold text-slate-600 mb-1">Exam</label>
+                            <select value={selectedExam?._id || ""}
+                                onChange={e => {
+                                    setSelectedExam(exams.find((o: any) => o._id === e.target.value) || null);
+                                    setSelectedClass(null);
+                                    setSelectedSubject(null);
+                                    setSelectedStream(null);
+                                    setSelectedPaper(null);
+                                    setEntries([]);
+                                }}
+                                className="w-full h-10 px-3 border border-black/10 rounded text-sm bg-white">
+                                <option value="">— Select exam —</option>
                                 {exams.map((o: any) => {
                                     const name = o.examName || o.name || o.label || "Unnamed Exam";
                                     const when = [o.term, o.academicYear].filter(Boolean).join(" ");
-                                    return (
-                                        <option key={o._id} value={o._id}>
-                                            {when ? `${name} (${when})` : name}
-                                        </option>
-                                    );
+                                    return <option key={o._id} value={o._id}>{when ? name + " · " + when : name}</option>;
                                 })}
                             </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                         </div>
-                    </div>
-
-                    {/* Class (Form 4) */}
-                    <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Select Class</label>
-                        <div className="relative">
-                            <select
-                                value={selectedClass?._id || ""}
-                                onChange={e => { setSelectedClass(classes.find((o: any) => o._id === e.target.value) || null); setSelectedStream(null); setEntries([]); }}
-                                className="w-full h-12 pl-4 pr-10 border border-gray-200 rounded-2xl text-sm font-bold text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2] appearance-none"
-                            >
-                                <option value="">— Select Class —</option>
-                                {classes.map((o: any) => (
-                                    <option key={o._id} value={o._id}>
-                                        {o.name || "—"}
+                        <div>
+                            <label className="block text-xs font-bold text-slate-600 mb-1">Class &amp; Subject</label>
+                            <select value={selectedClassSubject}
+                                onChange={e => {
+                                    const pair = classSubjectPairs.find((item: any) => item.value === e.target.value);
+                                    setSelectedClass(pair?.classItem || null);
+                                    setSelectedSubject(pair?.subjectItem || null);
+                                    setSelectedStream(null);
+                                    setSelectedPaper(null);
+                                    setEntries([]);
+                                }}
+                                className="w-full h-10 px-3 border border-black/10 rounded text-sm bg-white">
+                                <option value="">— Select class &amp; subject —</option>
+                                {classSubjectPairs.map((item: any) => (
+                                    <option key={item.value} value={item.value}>
+                                        {item.classItem.name || item.classItem.className || "Class"} — {item.subjectItem.name || item.subjectItem.subjectName || item.subjectItem.label || "Subject"}
                                     </option>
                                 ))}
                             </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                            {selectedClass && (
+                                <div className="mt-3">
+                                    <label className="block text-xs font-bold text-slate-600 mb-1">Stream</label>
+                                    <select value={selectedStream?._id || ""}
+                                        onChange={e => { setSelectedStream(streams.find((o: any) => o._id === e.target.value) || null); setEntries([]); }}
+                                        className="w-full h-10 px-3 border border-black/10 rounded text-sm bg-white">
+                                        <option value="">All streams</option>
+                                        {streams.map((o: any) => <option key={o._id} value={o._id}>{o.name}</option>)}
+                                    </select>
+                                </div>
+                            )}
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-600 mb-1">Out Of</label>
+                            <div className="w-full h-10 px-3 border border-black/10 rounded text-sm bg-slate-50 text-slate-600 font-bold flex items-center">
+                                {selectedSubject ? `${subjectMaxMarks} marks` : "— select a subject —"}
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-1">Set in the exam or paper configuration</p>
                         </div>
                     </div>
-
-                    {/* Stream (East / South) */}
-                    <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Select Stream</label>
-                        <div className="relative">
-                            <select
-                                value={selectedStream?._id || ""}
-                                onChange={e => { setSelectedStream(streams.find((o: any) => o._id === e.target.value) || null); setEntries([]); }}
-                                disabled={!selectedClass}
-                                className="w-full h-12 pl-4 pr-10 border border-gray-200 rounded-2xl text-sm font-bold text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2] appearance-none disabled:bg-gray-50"
-                            >
-                                <option value="">All streams</option>
-                                {streams.map((o: any) => (
-                                    <option key={o._id} value={o._id}>{o.name}</option>
-                                ))}
-                            </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                        </div>
-                    </div>
-
-                    {/* Subject */}
-                    <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Select Subject</label>
-                        <div className="relative">
-                            <select
-                                value={selectedSubject?._id || ""}
-                                onChange={e => { setSelectedSubject(subjects.find((o: any) => o._id === e.target.value) || null); setSelectedPaper(null); setEntries([]); }}
-                                className="w-full h-12 pl-4 pr-10 border border-gray-200 rounded-2xl text-sm font-bold text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2] appearance-none"
-                            >
-                                <option value="">— Select Subject —</option>
-                                {subjects.map((o: any) => (
-                                    <option key={o._id} value={o._id}>
-                                        {o.name || o.subjectName || o.label || "Unnamed Subject"}
-                                    </option>
-                                ))}
-                            </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                        </div>
-                    </div>
-                </div>
+                </PanelCard>
 
                 {selectedSubject && subjectPapers.length > 0 && (
-                    <div className="mb-8">
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Which paper?</label>
+                    <PanelCard title="Which paper?">
                         <div className="flex flex-wrap gap-2">
                             {subjectPapers.map((p: any) => (
                                 <button key={p._id} onClick={() => { setSelectedPaper(p); setEntries([]); }}
-                                    className={`h-10 px-4 rounded-xl text-xs font-black ${selectedPaper?._id === p._id ? "bg-[#5C67F2] text-white" : "bg-white border border-gray-200 text-slate-600"}`}>
+                                    className={"h-9 px-3.5 rounded-lg text-xs font-bold border " + (selectedPaper?._id === p._id ? "bg-[#159a52] text-white border-[#159a52]" : "bg-white text-slate-600 border-black/10")}>
                                     {p.label} <span className="opacity-70">/{p.outOf}</span>
                                 </button>
                             ))}
                         </div>
                         <p className="text-[11px] text-slate-400 mt-2">Each paper is marked separately; the subject's overall score is combined automatically from the ratios set in General Settings.</p>
-                    </div>
+                    </PanelCard>
                 )}
 
                 {setupReady && (
-                    <div className="mb-4 flex items-center justify-between">
-                        <button onClick={loadStudents} className="flex items-center gap-2 px-5 py-2.5 bg-white border border-[#5C67F2] text-[#5C67F2] rounded-full font-black text-xs tracking-widest uppercase hover:bg-indigo-50 transition-all">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                        <button onClick={loadStudents} className="inline-flex items-center gap-1.5 bg-white text-[#0f5132] text-xs font-bold px-3 py-1.5 rounded border border-black/10 hover:bg-slate-50">
                             <Users className="w-3.5 h-3.5" /> Load Students
                         </button>
                         <div className="relative">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                            <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search student…" className="h-10 pl-10 pr-4 border border-gray-200 rounded-xl text-sm font-medium text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2] placeholder:text-slate-200" />
+                            <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search student…" className="h-10 pl-10 pr-4 border border-black/10 rounded text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#159a52]/40" />
                         </div>
                     </div>
                 )}
 
-                {!setupReady ? (
-                    <div className="bg-white rounded-3xl border border-gray-100 shadow-sm flex flex-col items-center py-20 gap-4">
-                        <div className="w-20 h-20 bg-amber-50 rounded-[2rem] flex items-center justify-center">
-                            <Calculator className="w-10 h-10 text-amber-500" />
-                        </div>
-                        <div className="text-center">
-                            <h3 className="text-base font-black text-slate-700">Select Exam, Class & Subject</h3>
-                            <p className="text-slate-400 text-sm font-medium mt-1">Use the dropdowns above to start entering marks.</p>
-                        </div>
-                    </div>
-                ) : entries.length === 0 ? (
-                    <div className="bg-white rounded-3xl border border-gray-100 shadow-sm flex flex-col items-center py-16 gap-4">
-                        <Users className="w-10 h-10 text-slate-300" />
-                        <p className="text-slate-400 text-sm font-bold">Click "Load Students" to populate the marks sheet.</p>
-                    </div>
-                ) : (
-                    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-                        <div className="px-6 py-4 border-b border-gray-100 bg-gradient-to-r from-[#5C67F2]/5 to-transparent">
-                            <div className="flex items-start justify-between">
-                                <div>
-                                    <h3 className="font-black text-slate-700 text-sm">
-                                        {selectedExam?.examName} · {selectedClass?.name}{selectedStream ? ` ${selectedStream.name}` : ""} · {selectedSubject?.name}{selectedPaper ? ` (${selectedPaper.label})` : ""}
-                                    </h3>
-                                    <p className="text-xs text-slate-400 font-medium mt-0.5">
-                                        {filtered.length} student(s) · Grades auto-calculated · Max marks: <strong className="text-[#5C67F2]">{subjectMaxMarks}</strong>
-                                        {examSubjectConfigs.length > 0 && (
-                                            <span className="ml-2 text-emerald-600 font-bold inline-flex items-center gap-1"><Check className="w-3.5 h-3.5" />From exam configuration</span>
-                                        )}
-                                    </p>
-                                </div>
+                {setupReady && (
+                    <PanelCard
+                        title={(selectedClass?.name || selectedClass?.className || "Class") + " — " + (selectedSubject?.name || selectedSubject?.subjectName || "Subject") + (selectedPaper ? " (" + selectedPaper.label + ")" : "")}
+                        action={
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                {status && <span className={"text-[10px] font-black uppercase px-2 py-0.5 rounded-full " + (BATCH_BADGE[status] || "bg-slate-100 text-slate-500")}>{status}</span>}
+                                <button disabled={saveMutation.isPending || entries.length === 0 || isLockedStatus} onClick={handleSave}
+                                    title={isLockedStatus ? "Locked by HOD — ask them to unlock to edit" : ""}
+                                    className="inline-flex items-center gap-1.5 bg-white text-[#0f5132] text-xs font-bold px-3 py-1.5 rounded disabled:opacity-50">
+                                    {saveMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : isLockedStatus ? <Lock className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+                                    {isLockedStatus ? "Locked" : "Save Marks"}
+                                </button>
+                                {!isLockedStatus && status !== "Submitted" && (
+                                    <button disabled={submitMutation.isPending || saveMutation.isPending || entries.length === 0} onClick={() => submitMutation.mutate()}
+                                        title="Send these marks to the HOD/admin for approval"
+                                        className="inline-flex items-center gap-1.5 bg-[#159a52] text-white text-xs font-bold px-3 py-1.5 rounded disabled:opacity-50">
+                                        {submitMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Submit for Approval
+                                    </button>
+                                )}
+                            </div>
+                        }>
+                        {entries.length === 0 ? (
+                            <p className="text-center text-slate-400 text-sm py-8">Click “Load Students” to populate the marks sheet.</p>
+                        ) : (
+                            <>
+                                {status === "Submitted" && (
+                                    <div className="mb-3 rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-[11px] text-blue-700">
+                                        These marks are <b>submitted and awaiting approval</b>. Editing them will send the changes for approval again.
+                                    </div>
+                                )}
+                                {(status === "Returned" || status === "Rejected") && (
+                                    <div className="mb-3 rounded-lg bg-amber-50 border border-amber-100 px-3 py-2 text-[11px] text-amber-700">
+                                        The HOD {status === "Rejected" ? "rejected" : "returned"} these marks. Fix them, then submit for approval again.
+                                    </div>
+                                )}
+                                {isLockedStatus && (
+                                    <div className="mb-3 rounded-lg bg-emerald-50 border border-emerald-100 px-3 py-2 text-[11px] text-emerald-700">
+                                        These marks are approved and locked. Ask the HOD to unlock them before editing.
+                                    </div>
+                                )}
+                                <p className="mb-3 text-xs text-slate-500">
+                                    {filtered.length} student(s) · Grades auto-calculated · Max marks: <b>{subjectMaxMarks}</b>
+                                    {examSubjectConfigs.length > 0 && <span className="ml-2 text-emerald-700 font-semibold">From exam configuration</span>}
+                                </p>
                                 {examSubjectConfigs.length > 0 && !examSubjectConfigs.some(c =>
                                     c.subjectId === selectedSubject?._id?.toString() ||
                                     c.subjectName?.toLowerCase() === (selectedSubject?.name || "").toLowerCase()
                                 ) && (
-                                    <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl">
+                                    <div className="mb-3 flex items-center gap-1.5 rounded border border-amber-200 bg-amber-50 px-3 py-2">
                                         <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
-                                        <span className="text-[10px] font-black text-amber-700">Subject not configured for this exam</span>
+                                        <span className="text-xs font-semibold text-amber-700">Subject not configured for this exam.</span>
                                     </div>
                                 )}
-                            </div>
-                        </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full">
-                                <thead>
-                                    <tr className="bg-slate-50 border-b border-gray-100">
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">#</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Student</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Adm No</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Total Marks</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Obtained</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">%</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Grade</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Status</th>
-                                        <th className="px-4 py-3 text-left text-[10px] font-black text-slate-500 uppercase tracking-widest">Remarks</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {filtered.map((entry, idx) => {
-                                        const globalIdx = entries.indexOf(entry);
-                                        const pct = entry.totalMarks > 0 && entry.marksObtained !== "" ? Math.round((Number(entry.marksObtained) / entry.totalMarks) * 100) : null;
-                                        const isAbsent = entry.attendanceStatus === "Absent";
-                                        return (
-                                            <tr key={entry.studentId} className={`border-b border-gray-50 hover:bg-slate-50/50 transition-colors ${isAbsent ? "opacity-50" : ""}`}>
-                                                <td className="px-4 py-3 text-xs font-bold text-slate-400">{idx + 1}</td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-2">
-                                                        <div className="w-7 h-7 rounded-xl bg-indigo-50 text-[#5C67F2] flex items-center justify-center text-[10px] font-black">
-                                                            {(entry.studentName || "?")[0].toUpperCase()}
-                                                        </div>
-                                                        <span className="text-sm font-black text-slate-700">{entry.studentName}</span>
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3 text-xs font-bold text-slate-400">{entry.admNo || "—"}</td>
-                                                <td className="px-4 py-3">
-                                                    <input type="number" value={entry.totalMarks} onChange={e => updateEntry(globalIdx, "totalMarks", Number(e.target.value))} min="0" className="w-20 h-9 px-3 border border-gray-200 rounded-lg text-sm font-bold text-slate-700 focus:outline-none focus:border-[#5C67F2] text-center" />
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <input
-                                                        type="number"
-                                                        value={entry.marksObtained}
-                                                        onChange={e => updateEntry(globalIdx, "marksObtained", e.target.value)}
-                                                        disabled={isAbsent}
-                                                        min="0"
-                                                        max={entry.totalMarks}
-                                                        placeholder="—"
-                                                        className={`w-20 h-9 px-3 rounded-lg text-sm font-bold text-slate-700 focus:outline-none text-center disabled:bg-gray-50 border ${
-                                                            entry.marksObtained !== "" && Number(entry.marksObtained) >= entry.totalMarks
-                                                                ? "border-amber-400 bg-amber-50 focus:border-amber-500"
-                                                                : "border-gray-200 focus:border-[#5C67F2]"
-                                                        }`}
-                                                    />
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <span className={`text-xs font-black ${pct !== null ? (pct >= 50 ? "text-emerald-600" : "text-red-500") : "text-slate-300"}`}>
-                                                        {pct !== null ? `${pct}%` : "—"}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <span className={`text-xs font-black px-2 py-1 rounded-lg ${entry.grade ? "bg-indigo-50 text-[#5C67F2]" : "text-slate-200"}`}>
-                                                        {entry.grade || "—"}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <select value={entry.attendanceStatus || "Present"} onChange={e => updateEntry(globalIdx, "attendanceStatus", e.target.value)} className="h-9 px-3 border border-gray-200 rounded-lg text-xs font-bold text-slate-700 bg-white focus:outline-none focus:border-[#5C67F2]">
-                                                        <option>Present</option>
-                                                        <option>Absent</option>
-                                                        <option>Sick</option>
-                                                    </select>
-                                                </td>
-                                                <td className="px-4 py-3 text-xs font-bold text-slate-400">{entry.remarks || "—"}</td>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-sm">
+                                        <thead>
+                                            <tr className="text-left text-slate-500 border-b border-black/10">
+                                                <th className="py-2 pr-3">#</th>
+                                                <th className="py-2 pr-3">Reg. No</th>
+                                                <th className="py-2 pr-3">Student</th>
+                                                <th className="py-2 pr-3 w-32">Marks (/{subjectMaxMarks})</th>
+                                                <th className="py-2 pr-3">Total</th>
+                                                <th className="py-2 pr-3">%</th>
+                                                <th className="py-2 pr-3">Grade</th>
+                                                <th className="py-2 pr-3">Status</th>
+                                                <th className="py-2">Remarks</th>
                                             </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
-                        <div className="px-6 py-4 border-t border-gray-100 bg-slate-50/50 flex items-center justify-between">
-                            <p className="text-xs font-bold text-slate-400">{entries.filter(e => e.marksObtained !== "").length} / {entries.length} marks entered</p>
-                            <button onClick={handleSave} disabled={saveMutation.isPending || isLockedStatus} title={isLockedStatus ? "Locked by HOD — ask them to unlock to edit" : ""} className="flex items-center gap-2 px-6 py-2.5 bg-[#5C67F2] hover:bg-[#4a54c4] text-white rounded-full font-black text-xs tracking-widest uppercase shadow-md shadow-indigo-100 transition-all disabled:opacity-60">
-                                {saveMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving…</> : isLockedStatus ? <><Lock className="w-3.5 h-3.5" /> Locked</> : <><Save className="w-3.5 h-3.5" /> Save All Marks</>}
-                            </button>
-                        </div>
-                    </div>
+                                        </thead>
+                                        <tbody>
+                                            {filtered.map((entry, idx) => {
+                                                const globalIdx = entries.indexOf(entry);
+                                                const pct = entry.totalMarks > 0 && entry.marksObtained !== "" ? Math.round((Number(entry.marksObtained) / entry.totalMarks) * 100) : null;
+                                                const isAbsent = entry.attendanceStatus === "Absent";
+                                                return (
+                                                    <tr key={entry.studentId} className={"border-b border-black/5 hover:bg-slate-50 " + (isAbsent ? "opacity-50" : "")}>
+                                                        <td className="py-2 pr-3 text-slate-400">{idx + 1}</td>
+                                                        <td className="py-2 pr-3 text-slate-500 font-mono text-xs">{entry.admNo || "—"}</td>
+                                                        <td className="py-2 pr-3 font-semibold text-slate-700">{entry.studentName}</td>
+                                                        <td className="py-2 pr-3">
+                                                            <input type="number" value={entry.marksObtained}
+                                                                onChange={e => updateEntry(globalIdx, "marksObtained", e.target.value)} disabled={isAbsent}
+                                                                min="0" max={entry.totalMarks} placeholder="—"
+                                                                className={"w-20 h-9 px-2 border border-black/10 rounded text-sm focus:outline-none focus:ring-2 focus:ring-[#159a52]/40 disabled:bg-slate-50 disabled:text-slate-400 " + (entry.marksObtained !== "" && Number(entry.marksObtained) >= entry.totalMarks ? "bg-amber-50" : "bg-white")} />
+                                                        </td>
+                                                        <td className="py-2 pr-3">
+                                                            <input type="number" value={entry.totalMarks} onChange={e => updateEntry(globalIdx, "totalMarks", Number(e.target.value))} min="0"
+                                                                className="w-16 h-9 px-2 border border-black/10 rounded text-sm focus:outline-none focus:ring-2 focus:ring-[#159a52]/40" />
+                                                        </td>
+                                                        <td className="py-2 pr-3 text-xs font-semibold text-slate-600">{pct !== null ? pct + "%" : "—"}</td>
+                                                        <td className="py-2 pr-3 text-xs font-semibold text-slate-700">{entry.grade || "—"}</td>
+                                                        <td className="py-2 pr-3">
+                                                            <select value={entry.attendanceStatus || "Present"} onChange={e => updateEntry(globalIdx, "attendanceStatus", e.target.value)}
+                                                                className="h-9 px-2 border border-black/10 rounded text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#159a52]/40">
+                                                                <option>Present</option><option>Absent</option><option>Sick</option>
+                                                            </select>
+                                                        </td>
+                                                        <td className="py-2 text-xs text-slate-500">{entry.remarks || "—"}</td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div className="mt-3 border-t border-black/5 pt-3 text-xs text-slate-500">
+                                    {entries.filter(e => e.marksObtained !== "").length} / {entries.length} marks entered
+                                </div>
+                            </>
+                        )}
+                    </PanelCard>
                 )}
-            </div>
+            </main>
         </div>
     );
 }
