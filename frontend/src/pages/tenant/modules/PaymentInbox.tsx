@@ -81,7 +81,7 @@ export default function PaymentInbox() {
                         const body = `<p style="font-size:12px;color:#475569">${rows.length} payments · Today ${ksh(recon?.todayCollections)} · Total ${ksh(recon?.totalCollections)}</p>
                             <table><thead><tr><th>Status</th><th>Receipt</th><th>Customer</th><th>Phone</th><th>Account</th><th>Amount</th><th>Matched</th><th>Paid</th></tr></thead><tbody>
                             ${rows.map(r => `<tr><td>${STATUS[r.reconStatus]?.label || r.reconStatus}</td><td>${r.TransID}</td><td>${r.customerName || "-"}</td><td>${r.MSISDN || "-"}</td><td>${r.BillRefNumber || "-"}</td><td>${ksh(r.TransAmount)}</td><td>${r.matchedStudentName || "-"}</td><td>${fmt(r.paidAt)}</td></tr>`).join("")}</tbody></table>`;
-                        printBranded(school, "C2B Payment Inbox", body, "#5C67F2");
+                        printBranded(school, "Mpesa Reconciliations", body, "#5C67F2");
                     }} className="h-9 px-3 rounded-xl border border-slate-200 text-slate-600 font-bold text-sm">PDF / Print</button>
                 </div>
             </div>

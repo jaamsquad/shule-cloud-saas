@@ -74,7 +74,7 @@ export default function TillTransactions() {
                 <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><Smartphone className="w-5 h-5" /></div>
                     <div>
-                        <h1 className="text-2xl font-black text-slate-900">Till / Paybill Transactions</h1>
+                        <h1 className="text-2xl font-black text-slate-900">Mpesa Reconciliations</h1>
                         <p className="text-sm text-slate-400 flex items-center gap-1.5">M-PESA payments received on your integrated Till/Paybill{data?.shortcodes?.length ? ` (${data.shortcodes.join(", ")})` : ""}.
                             <span className="inline-flex items-center gap-1 text-emerald-600 font-bold"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Auto-syncing</span></p>
                     </div>
